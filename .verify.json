@@ -139,6 +139,7 @@
       "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
     ],
     "src/MapaTur.App/": [
+      "tests/MapaTur.Application.Tests/MapaTur.Application.Tests.csproj",
       "tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj",
       "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
     ],
