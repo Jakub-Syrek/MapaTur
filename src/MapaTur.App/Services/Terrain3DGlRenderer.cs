@@ -10053,6 +10053,9 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         EnsureGpuTimers(gl);
         if (programReady)
         {
+            // Second stage, in its own paint: the forest programs the first scene would otherwise build.
+            EnsureForestProgram(gl);
+            EnsureForestImpostorProgram(gl);
             return false;
         }
 
@@ -10067,7 +10070,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         }
 
         EnsureProgram(gl);
-        return false;
+        return true; // one more call for the second stage
     }
 
     private bool ParallelShaderCompile(GL g)

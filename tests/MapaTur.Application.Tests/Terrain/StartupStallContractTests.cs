@@ -89,6 +89,23 @@ public sealed class StartupStallContractTests
     }
 
     [Fact]
+    public void Should_keep_the_first_paint_of_a_scene_out_of_the_tiles_changed_callback()
+    {
+        string body = MethodBody(ViewSource(), "public void FrameMesh()");
+
+        (body.Contains("RequestCameraFrame();", StringComparison.Ordinal)
+            && !body.Contains("Canvas.InvalidateSurface(", StringComparison.Ordinal)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Should_build_the_forest_programs_in_a_later_warm_up_call_than_the_main_programs()
+    {
+        string body = MethodBody(RendererSource(), "public bool WarmUp()");
+
+        Regex.IsMatch(body, @"if \(programReady\)\s*\{[^}]*EnsureForestProgram\(gl\);[^}]*return false;\s*\}[\s\S]*EnsureProgram\(gl\);\s*return true;").Should().BeTrue();
+    }
+
+    [Fact]
     public void Should_march_marker_occlusion_only_on_the_non_blocking_ground_sampler()
     {
         string source = ViewSource();

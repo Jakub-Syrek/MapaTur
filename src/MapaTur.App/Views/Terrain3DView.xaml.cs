@@ -2473,6 +2473,7 @@ public partial class Terrain3DView : ContentView
     // needle away at startup) → re-snap while the 1 m terrain streams in, keep the best so far.
     private readonly Dictionary<string, float> climbingMassifMissMeters = [];
     private long climbingResnapNotBeforeTicks;
+    private TerrainMesh3D? climbingRoutesSceneSeen;
 
     // CALIBRATION grid (temporary tooling): labelled marker chessboard pinned to a FIXED geo origin near
     // Mnich. The user screenshots the wall from the topo-photo viewpoint; the grid labels visible in that
@@ -5627,7 +5628,9 @@ public partial class Terrain3DView : ContentView
         // A restored / freshly-framed camera may sit outside the new bounds — pull the eye back over the map.
         controller.ClampToBounds();
 
-        Canvas.InvalidateSurface();
+        // Not a direct InvalidateSurface: on Windows that paints synchronously, inside the tiles-changed
+        // binding callback of the scene build, and the first paint of a scene is the longest of the session.
+        RequestCameraFrame();
     }
 
     private static void OnTilesChanged(BindableObject bindable, object oldValue, object newValue)
@@ -5696,7 +5699,8 @@ public partial class Terrain3DView : ContentView
                     if (linking)
                     {
                         // The terrain program links on driver threads; paint again soon to finish the rest
-                        // without ever blocking the UI thread on the link.
+                        // without ever blocking the UI thread on the link. The warm-up also asks for one
+                        // more paint per later stage, so no single paint builds everything.
                         Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(100), Canvas.InvalidateSurface);
                     }
                 }
@@ -9056,7 +9060,17 @@ public partial class Terrain3DView : ContentView
             // Pion exaggeration — so a slider move needs no geometry rebuild.
             glRenderer.SetClimbRockSkin(
                 walkActive ? gripClimb.RockSkin : null, WorldFrame?.VerticalExaggeration ?? 1f);
-            EnsureClimbingRoutes();
+            if (ReferenceEquals(climbingRoutesSceneSeen, WorldFrame))
+            {
+                EnsureClimbingRoutes();
+            }
+            else
+            {
+                // First paint of this scene: it already pays the first-use GL setup, so the snap sweep
+                // (tens of ms) runs in the next paint instead.
+                climbingRoutesSceneSeen = WorldFrame;
+                RequestCameraFrame(fromPaint: true);
+            }
             // Topo passage lines render through the same climb-gear ribbon pass as the rope/quickdraws —
             // always visible (not only while walking), with the session gear appended on top of them.
             renderGearRibbons.Clear();
