@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,12 +8,28 @@ from PIL import Image
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "testdata/maps/derive-det25-from-det05.py"
+sys.path.insert(0, str(SCRIPT.parent))
 SPEC = importlib.util.spec_from_file_location("derive_det25", SCRIPT)
 derive = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(derive)
 
 
 class DeriveDet25Tests(unittest.TestCase):
+    def test_should_exclude_hidden_white_when_building_coarse_image(self):
+        with tempfile.TemporaryDirectory() as root:
+            src, dst = Path(root) / "fine", Path(root) / "stage"
+            for i in range(5):
+                (src / str(i)).mkdir(parents=True)
+                for j in range(5):
+                    color = (30, 90, 60, 255) if i == 0 else (255, 255, 255, 0)
+                    Image.new("RGBA", (5, 5), color).save(
+                        src / str(i) / f"{j}.webp", lossless=True, exact=True)
+
+            derive.derive_one((0, 0), det05_dir=src, output_dir=dst, tile_pixels=5)
+
+            with Image.open(dst / "0/0.webp") as image:
+                self.assertEqual(0, image.convert("RGBA").getpixel((4, 4))[3])
+
     def test_should_select_only_complete_unlisted_pl_parents(self):
         # Arrange
         parents = {(1, 1), (2, 2), (3, 3), (4, 4)}

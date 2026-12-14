@@ -32,6 +32,8 @@
   <!-- FrameRequest is free of MAUI types: compile the App source here so its coalescing rules are tested. -->
   <ItemGroup>
     <Compile Include="..\..\src\MapaTur.App\Views\FrameRequest.cs" Link="App\FrameRequest.cs" />
+    <Compile Include="..\..\src\MapaTur.OrthoBake\OrthoBakeSources.cs" Link="OrthoBake\OrthoBakeSources.cs" />
+    <Compile Include="..\..\src\MapaTur.OrthoBake\OrthoLayerVerification.cs" Link="OrthoBake\OrthoLayerVerification.cs" />
   </ItemGroup>
 
 </Project>

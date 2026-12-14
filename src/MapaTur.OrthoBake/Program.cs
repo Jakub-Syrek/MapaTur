@@ -2,11 +2,12 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 
 using MapaTur.Application.Terrain;
+using MapaTur.OrthoBake;
 
 using SkiaSharp;
 
 // MapaTur.OrthoBake (ARCHITEKTURA-STREAMING §8 + ANEKS A): prebake warstwy orto do pakietów .opk.
-//   dotnet run --project src/MapaTur.OrthoBake -- --layer det25 --src <dir-webp> --out <dir-opk> [--det1m-out <dir>]
+//   dotnet run --project src/MapaTur.OrthoBake -- --layer det25 --src <dir-webp> [--overlay <dir-webp>] --out <dir-opk> [--det1m-out <dir>]
 //   dotnet run --project src/MapaTur.OrthoBake -- --base <dir-png> [--pattern <glob>] [--verify-base]
 // Warstwa det25: pakiet = dysjunktywna grupa 8×8 kafli (4096 px @ 0,25 m). Strona = kafel 1:1 WebP→BC1
 // (mip 512+256), tail = kompozyt grupy 2048↓. Równolegle det1m: fragmenty 4×-downsample grup det25 →
@@ -119,55 +120,18 @@ if (compactSource is not null)
 // w pakiecie i kluczy (gi,gj) w indeksie, bijekcja indeks ↔ pliki .opk na dysku.
 if (args.Contains("--verify-full"))
 {
-    string dir = GetArg("--out") ?? throw new ArgumentException("--out wymagane dla --verify-full");
-    OrthoPackIndex? idx = OrthoPackIndex.Load(Path.Combine(dir, "index.bin"));
-    if (idx is null) { Console.Error.WriteLine("[verify-full] index.bin nie ładuje się"); return 1; }
-
     var swv = Stopwatch.StartNew();
-    var keySet = new HashSet<(int, int)>();
-    long pagesOk = 0, pagesBad = 0, layoutBad = 0, dupIds = 0;
-    foreach (OrthoPackIndex.CellEntry c in idx.Cells)
+    try
     {
-        if (!keySet.Add((c.Ci, c.Cj)))
-        {
-            Console.Error.WriteLine($"[verify-full] DUPLIKAT klucza w indeksie: ({c.Ci},{c.Cj})");
-            return 1;
-        }
-
-        string pk = Path.Combine(dir, $"{c.Ci}_{c.Cj}.opk");
-        using OrthoPagePack? pack = OrthoPagePack.Open(pk, c.CellPx);
-        if (pack is null) { Console.Error.WriteLine($"[verify-full] pakiet nie otwiera się: {pk}"); return 1; }
-        if (pack.PageCount != c.PageCount) { Console.Error.WriteLine($"[verify-full] pageCount mismatch: {pk}"); return 1; }
-
-        long fileLen = new FileInfo(pk).Length;
-        var ids = new HashSet<ushort>();
-        var regions = new List<(long Start, long End)>();
-        foreach (OrthoPagePack.Entry e in pack.Entries)
-        {
-            if (!ids.Add(e.PageId)) { dupIds++; }
-            long len = e.ZstdBytes > 0 ? e.ZstdBytes : e.RawBytes;
-            if (e.Offset < 32 || e.Offset + len > fileLen || e.RawBytes <= 0) { layoutBad++; }
-            regions.Add((e.Offset, e.Offset + len));
-            if (pack.TryReadPage(e.PageId, out _)) { pagesOk++; }
-            else
-            {
-                pagesBad++;
-                // Bez nazwy pakietu licznik BAD jest nienaprawialny: nie wiadomo, co przebić.
-                // (2026-07-31: 68 BAD stron po bake'ach przerywanych killem — trzeba było zgadywać.)
-                Console.Error.WriteLine($"[verify-full] BAD strona {e.PageId} w {c.Ci}_{c.Cj}.opk");
-            }
-        }
-
-        regions.Sort();
-        for (int i = 1; i < regions.Count; i++)
-        {
-            if (regions[i].Start < regions[i - 1].End) { layoutBad++; }
-        }
+        var counts = OrthoLayerVerification.Check(outDir, GetArg("--parallel") is null ? 1 : parallelism);
+        Console.WriteLine($"[verify-full] pakiety={counts.Packs} strony: OK={counts.Ok} BAD={counts.Bad} | layoutBad={counts.LayoutBad} dupPageId={counts.Duplicates} | pliki-poza-indeksem={counts.Orphans} | czas={swv.Elapsed.TotalMinutes:F1} min");
+        return counts.Passed ? 0 : 1;
     }
-
-    int orphanFiles = Directory.EnumerateFiles(dir, "*.opk").Count() - idx.Cells.Count;
-    Console.WriteLine($"[verify-full] pakiety={idx.Cells.Count} strony: OK={pagesOk} BAD={pagesBad} | layoutBad={layoutBad} dupPageId={dupIds} | pliki-poza-indeksem={orphanFiles} | czas={swv.Elapsed.TotalMinutes:F1} min");
-    return pagesBad == 0 && layoutBad == 0 && dupIds == 0 && orphanFiles == 0 ? 0 : 1;
+    catch (InvalidDataException ex)
+    {
+        Console.Error.WriteLine($"[verify-full] {ex.Message}");
+        return 1;
+    }
 }
 
 if (layer != "det25" && layer != "det05")
@@ -190,18 +154,10 @@ var sw = Stopwatch.StartNew();
 
 // ── 1. Skan źródła: kafle {ti}/{tj}.webp → grupy dysjunktywne ────────────────────────────────────────
 Console.WriteLine($"[bake] skan {src} ...");
-var tiles = new Dictionary<(int Ti, int Tj), (string Path, ulong SrcHash)>();
-foreach (string colDir in Directory.EnumerateDirectories(src))
-{
-    if (!int.TryParse(Path.GetFileName(colDir), out int ti)) { continue; }
-    foreach (string f in Directory.EnumerateFiles(colDir, "*.webp"))
-    {
-        if (!int.TryParse(Path.GetFileNameWithoutExtension(f), out int tj)) { continue; }
-        var fi = new FileInfo(f);
-        ulong hash = unchecked(((ulong)fi.Length * 0x9E3779B97F4A7C15UL) ^ (ulong)fi.LastWriteTimeUtc.Ticks);
-        tiles[(ti, tj)] = (f, hash);
-    }
-}
+string? overlay = args.Contains("--overlay")
+    ? GetArg("--overlay") ?? throw new ArgumentException("--overlay wymaga katalogu")
+    : null;
+var tiles = OrthoBakeSources.Scan(src, overlay);
 
 var groups = tiles.Keys
     .GroupBy(t => (Gi: Math.DivRem(t.Ti, GroupTiles, out _) is var _ ? t.Ti / GroupTiles : 0, Gj: t.Tj / GroupTiles))

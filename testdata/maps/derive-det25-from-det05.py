@@ -12,7 +12,7 @@ z tego samego ZBGIS co sk05, zmierzone delty ==0, churn bez zysku), ktory ma KOM
 det05, kladziemy box-downsample 5x5 mozaiki det05 2560^2 -> 512^2 (kraty zarejestrowane dokladnie:
 dlon25 = 5*dlon05, wspolna kotwica — jak wstawki §12). Zadnej chirurgii tonalnej (KONTRAKT-ORTO:
 piksel swiety) — tresc 1:1 z odebranej warstwy 5 cm. NoData det05 (czysta czern 0,0,0) nie rozcienczaja
-sredniej: blok liczy srednia z pikseli niezerowych, blok caly zerowy -> (0,0,0).
+sredniej: waga to pokrycie alfa. Blok bez danych pozostaje przezroczysty.
 
 WEJSCIE det05 = katalog AppData (aktywny zbior po bake; odczyt read-only). Odbior wizualny
 nowego obszaru regionu C pozostaje otwarty (§16), a czesc det05 ma biale braki (§18).
@@ -30,9 +30,12 @@ import concurrent.futures as cf
 import math
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from ortho_coverage import reduce_fine, white_fill
+from ortho_repair import at_coverage_edge, manifest
 
 REPO = r"C:\Repos\MapaTur"
 DET25 = os.path.join(REPO, "dem", "ortho-detail", "tatry", "det25")
@@ -71,32 +74,30 @@ def select_scope(parents, children, sk, already_derived):
     return scope, partial
 
 
-def derive_one(key, *, det05_dir=DET05, output_dir, tile_pixels=512):
+def derive_one(key, *, det05_dir=DET05, output_dir, tile_pixels=512, coverage=None):
     i, j = key
     try:
-        mos = np.zeros((5 * tile_pixels, 5 * tile_pixels, 3), np.float32)
+        mos = np.empty((5 * tile_pixels, 5 * tile_pixels, 4), np.uint8)
         for di in range(5):
             for dj in range(5):
                 p = os.path.join(det05_dir, str(5 * i + di), f"{5 * j + dj}.webp")
                 with Image.open(p) as image:
-                    a = np.asarray(image.convert("RGB"), np.float32)
-                if a.shape != (tile_pixels, tile_pixels, 3):
+                    a = np.array(image.convert("RGBA"))
+                if a.shape != (tile_pixels, tile_pixels, 4):
                     return (i, j, f"BAD-SHAPE det05 {5 * i + di}/{5 * j + dj} {a.shape}")
+                if coverage is not None:
+                    child = (5*i + di, 5*j + dj)
+                    mask = white_fill(a, sk=child in coverage[1],
+                                      at_edge=at_coverage_edge(child, *coverage))
+                    a[mask, 3] = 0
                 mos[dj * tile_pixels:(dj + 1) * tile_pixels,
                     di * tile_pixels:(di + 1) * tile_pixels] = a
-        blk = mos.reshape(tile_pixels, 5, tile_pixels, 5, 3)
-        nz = (blk.sum(axis=4) > 0.0).astype(np.float32)  # nodata = czysta czern (§3.14)
-        cnt = nz.sum(axis=(1, 3))
-        s = (blk * nz[..., None]).sum(axis=(1, 3))
-        out = np.zeros((tile_pixels, tile_pixels, 3), np.float32)
-        ok = cnt > 0
-        out[ok] = s[ok] / cnt[ok][..., None]
-        arr = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+        arr = reduce_fine(mos)
 
         dst = os.path.join(output_dir, str(i), f"{j}.webp")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         temp = dst + ".tmp"
-        Image.fromarray(arr, "RGB").save(temp, "WEBP", quality=90, method=5)
+        Image.fromarray(arr).save(temp, "WEBP", quality=90, method=5)
         os.replace(temp, dst)
         return (i, j, None)
     except Exception as exc:
@@ -140,8 +141,12 @@ def main():
     if output_dir in {os.path.realpath(DET25), os.path.realpath(DET05),
                       os.path.realpath(os.path.join(REPO, "dem", "ortho-detail", "tatry", "det25-prewms"))}:
         ap.error("--stage-dir musi byc odrebnym katalogiem")
+    meta = Path(DET25).parent / "det05"
+    coverage = (d05, manifest(meta / "_sk-pilot-added.txt"),
+                manifest(meta / "_partial.txt") | manifest(meta / "_white-alpha.txt"))
     with cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
-        for (i, j, err) in ex.map(lambda key: derive_one(key, output_dir=output_dir), scope):
+        for (i, j, err) in ex.map(lambda key: derive_one(key, output_dir=output_dir,
+                                                        coverage=coverage), scope):
             if err:
                 errs.append((i, j, err))
             done += 1

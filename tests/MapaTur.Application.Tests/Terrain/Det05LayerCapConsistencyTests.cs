@@ -120,8 +120,17 @@ public sealed class Det05LayerCapConsistencyTests
             "alpha promocji musi być odpakowana z dolnego bajtu metadanych hasha");
         src.Should().Contain("bestHit.y >> 8",
             "shader musi odpakować minimum LOD i nigdy nie próbować niegotowych mipów 0-1");
-        src.Should().Contain("max(float(minimumLod), implicitLod)",
-            "tail-ready sampling musi clampować żądany LOD do gotowego poziomu");
+        src.Should().Contain("int minimumLod = readyLod(bestHit, uv, ts, gx, gy)",
+            "dostępność pełnego detalu zależy od gotowości wszystkich potrzebnych stron");
+        src.Should().Contain("tailSlot ? vec2(1.0) : detailGradScale(gx, gy, ts, minimumLod)",
+            "osobna tablica tail ma już przesunięcie mipów, pozostałe sloty wymagają ograniczenia");
+        src.Should().Contain("exp2(float(minLod + 1)) / minor",
+            "krótsza oś śladu musi respektować najdrobniejszy gotowy mip");
+        src.Should().Contain("vec2 sgx = gx * sg.x; vec2 sgy = gy * sg.x;",
+            "obie pochodne muszą uwzględniać ograniczenie przed próbkowaniem anizotropowym");
+        src.Should().Contain("textureGrad(uOrthoDet05Arr, vec3(uv, lz), sgx, sgy)");
+        src.Should().Contain("textureGrad(uOrthoDet05ArrB, vec3(uv, lz), sgx, sgy)");
+        src.Should().Contain("tailSlot ? textureGrad(uOrthoDet05ArrC, vec3(uv, lz), sgx, sgy)");
     }
 
     [Fact]

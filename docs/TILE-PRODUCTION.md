@@ -1285,3 +1285,94 @@ A full stage census (`dev/p1-det25-white-audit.py`, 4 px sampling) found 171/5,1
 det05 source 1150/380.webp (child of 230/76) itself has a flat white rectangular top band, so the
 derivation propagated source NoData; it is not a WebP or OrthoBake failure. This case is unlike the §11
 SK partials (exact-white max 1.5%, real snow/highlights) and must not lead to blanket white masking.
+
+### 18.1 Coverage repair and campaign boundaries
+
+Work offline in a separate overlay of the current AppData sources. Keep the 512 px page grid, compact
+L2 tails and the existing index. Mask only edge-connected flat GUGiK fill with an exact-white core.
+Retain source alpha, valid texture and SK snow. Accumulate 5×5 samples in premultiplied form and never
+use hidden RGB as imagery. Prefer the registered pre-derivation photo to a missing area. If neither
+source covers a pixel, leave it transparent for the next layer. Use a distance field with neighbouring
+coverage in the halo to transition to the adjacent campaign. Never restart a ramp on an internal tile
+edge. Rebuild the affected packs and det1m offline, verify before switching and keep the previous
+generation intact through the owner sweep. No change to render queues, residency or memory budgets.
+
+The reproducible Tatry build uses the following three commands. Run them from the repository root.
+`$live` is the AppData `dem/ortho-detail/tatry` directory. `$master` is the repository's
+`dem/ortho-detail/tatry`. Choose two new, separate directories for `$work` and `$overlay`.
+
+```powershell
+python testdata/maps/ortho_repair.py --live $live --master $master --stage $work --workers 8
+python testdata/maps/ortho_repair.py --compose --live $live --master $master --stage $work --workers 6
+python testdata/maps/ortho_join.py --live $live --master $master --stage $work --output $overlay --workers 10
+python dev/p1-det25-stage-audit.py "$overlay/det25" "$live/det25" --full
+python -m unittest discover -s testdata/maps/tests
+```
+
+1. Prepare the 5 cm masks and the 25 cm box means from live children. The 8-connected white
+   component must meet the image edge over at least 24 pixels and have at least 256 pixels,
+   96 exact-white samples, 35% exact white and 90% with all channels ≥252. The flood includes
+   the ≥240 codec fringe. Require evidence of a coverage boundary, a partial tile or black
+   NoData in the same file. SK children are excluded from masking. Original RGB and existing
+   transparency survive lossless WebP encoding. Recheck historical partials and old derived
+   images containing white. Never take missing children from the repository.
+2. Read the underlying campaign from the pre-WMS backup for already derived tiles and from
+   live det25 elsewhere. Apply the same black rim rule as OrthoBake. Use a 130 px halo and
+   a 32 m exposure ramp. High frequencies switch over 3 m to limit double images. At uncovered
+   margins the registered 4×2 Tatry base guides the exposure of the outer strip. Holes outside
+   both campaigns keep alpha zero. The three incomplete parents listed above remain untouched.
+3. Use SK child provenance to match local channel means across mixed tiles with a 14 m radius.
+   The FLIGHTS table describes the nine recurrent lines measured inside the 2026-12 Tatry
+   sources. To recalibrate on a new flight, take absolute mean signed luma differences between
+   adjacent columns and rows on valid pixels, look for the same pixel position recurring across
+   multiple parents and inspect both sides. For instance, column 321 of parent column 230
+   repeats through the fields and the border. Apply local opposing exposure offsets with a
+   smooth falloff up to 18 m. Sample that same difference field at the 5 cm centres. No
+   resampling of the source photo and no changes to coverage at this step.
+4. On WMS-only parents apply the original footprint after blending. This last mask must
+   come from the unmodified sources because a colour ramp can conceal the white fill at
+   its outer edge. Skip SK, all derived parents and the three incomplete sites.
+
+The result is a **sparse replacement** for both levels. `_wms-derived-pending.txt` is the
+5,128-parent audit population. Other files include previously derived neighbours, campaign
+joins and the adjacent WMS edge. Keep the two directories together. Do not feed this build
+to the single-stage promotion script. The source WebPs and `_wms-derived.txt` stay unchanged.
+Rebuild with both overlays on subsequent runs or the raw source gaps will return.
+
+Under APP-LOCK with the app closed, seed a separate output tree with the current `*.opk`
+as hard links on the same volume or use empty output directories for a clean bake. Never
+link the indices or temporary files. OrthoBake replaces each modified pack by rename. Only
+replacements use content fingerprints. A missing source key or duplicate replacement fails
+the scan. Use a Release build of OrthoBake for the commands below.
+
+```powershell
+& $baker --layer det05 --src "$live/det05" --overlay "$overlay/det05" --out "$out/det05" --parallel 8
+& $baker --layer det25 --src "$live/det25" --overlay "$overlay/det25" --out "$out/det25" --det1m-out "$out/det1m" --parallel 8
+foreach ($layer in 'det05','det25','det1m') {
+    & $baker --verify-full --out "$out/$layer" --parallel 8
+    if ($LASTEXITCODE) { throw "Verification failed for $layer" }
+}
+```
+
+Check exact MOTI coverage against the live generation, including page counts per cell. Preserve
+the old OPK directory, switch the complete generation with the app closed and repeat the same
+camera poses in the EXE. The full audit uses 8 px strips and the intersection of coverage on
+both sides in both versions. Compare its results only with the same population and method.
+
+**2026-12-14 data QA.** The working directory under `$master/ortho-repair` contains the
+intermediate `source-v1` and final overlay `source-v3`. Recomputed 5,128 complete parents
+and rechecked 652 older ones. Pixel comparisons confirmed 202,057,060 newly transparent
+samples across 1,837 GUGiK tiles with the source RGB preserved in the coverage pass. The
+exposure pass changed 7,575 fine tiles with identical alpha. The independent census of
+21,067 WMS-only parents found 139 more white margins, including 231/151, 231/157 and 230/158.
+After masking, none of those 139 retained an opaque pixel with all channels ≥250.
+Final replacement counts are 9,267 det05 and 6,271 det25. The 25 cm set consists of 5,128
+new parents, 781 historical derived parents and 362 WMS neighbours or margins.
+
+On 715 comparable external pairs the median absolute difference in strip luminance was
+2.81→1.67, p95 46.86→9.79 and fraction above 15 was 29.5%→1.8%. On 9,725 internal pairs
+the median rose 1.41→1.71, p95 was 8.90→8.88 and fraction above 15 was 1.0%→0.9%.
+The largest internal increase was at 159/136 to 160/136. The mean immediate column step
+was 2.52 there, much smaller than the strip change. For 433 measured line sections at
+25 cm, the median absolute mean channel step across the line fell from 15.61 to 1.15,
+p95 from 38.74 to 3.75. The baseline here is the coverage pass before exposure matching.
