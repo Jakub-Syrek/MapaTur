@@ -3258,6 +3258,11 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     };
 
     private bool programReady;
+    // Terrain program link started ahead of EnsureProgram (async when the driver supports
+    // GL_KHR_parallel_shader_compile): its link alone measured 2.27 s of the 2.42 s startup compile.
+    private bool terrainLinkSubmitted;
+    private uint terrainVs, terrainFs;
+    private bool? parallelShaderCompile;
 
     // Off-screen multisampled target. We render the terrain into our own MSAA colour+depth renderbuffers
     // and blit-resolve into a single-sampled colour TEXTURE that the caller hands to SkiaSharp as an
@@ -6191,6 +6196,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             eagleInstanceCount = 0;
             eagleUnsupported = false;
             programReady = false;
+            terrainLinkSubmitted = false;
             mvpLocation = -1;
             modelOffsetLocation = -1;
             stableOffsetLocation = -1;
@@ -10035,11 +10041,61 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     /// current: the full compile+link of all programs measured ~1.0 s, previously paid on the first scene
     /// swap — exactly when the loading overlay lifts. Idempotent; near-free once everything is ready.
     /// </summary>
-    public void WarmUp()
+    /// <returns>True while the terrain program is still linking on the driver's worker threads: the caller
+    /// should paint again shortly so the remaining (fast) programs get built without blocking.</returns>
+    public bool WarmUp()
     {
         gl ??= PlatformGl.Get();
         EnsureGpuTimers(gl);
+        if (programReady)
+        {
+            return false;
+        }
+
+        if (!terrainLinkSubmitted)
+        {
+            SubmitTerrainProgram(gl);
+        }
+
+        if (ParallelShaderCompile(gl) && !TerrainLinkComplete(gl))
+        {
+            return true;
+        }
+
         EnsureProgram(gl);
+        return false;
+    }
+
+    private bool ParallelShaderCompile(GL g)
+    {
+        if (parallelShaderCompile is null)
+        {
+            parallelShaderCompile = g.IsExtensionPresent("GL_KHR_parallel_shader_compile");
+            Log.Information("[GL3D] parallel shader compile {Supported}", parallelShaderCompile);
+        }
+
+        return parallelShaderCompile.Value;
+    }
+
+    // GL_COMPLETION_STATUS_KHR: a non-blocking query, unlike LINK_STATUS, which waits for the link.
+    private bool TerrainLinkComplete(GL g)
+    {
+        g.GetProgram(program, (ProgramPropertyARB)0x91B1, out int done);
+        return done != 0;
+    }
+
+    private void SubmitTerrainProgram(GL g)
+    {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        terrainVs = CompileShader(g, ShaderType.VertexShader, VertexShaderSource);
+        terrainFs = CompileShader(g, ShaderType.FragmentShader, TerrainFragmentShaderSource);
+        program = g.CreateProgram();
+        g.AttachShader(program, terrainVs);
+        g.AttachShader(program, terrainFs);
+        g.LinkProgram(program);
+        terrainLinkSubmitted = true;
+        Log.Information("[GL3D] terrain program link submitted in {Ms:F0} ms",
+            System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
 
     private void EnsureProgram(GL g)
@@ -10049,16 +10105,18 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             return;
         }
 
-        uint vs = CompileShader(g, ShaderType.VertexShader, VertexShaderSource);
-        uint fs = CompileShader(g, ShaderType.FragmentShader, TerrainFragmentShaderSource);
-        program = g.CreateProgram();
-        g.AttachShader(program, vs);
-        g.AttachShader(program, fs);
-        g.LinkProgram(program);
+        if (!terrainLinkSubmitted)
+        {
+            SubmitTerrainProgram(g);
+        }
+
+        uint vs = terrainVs;
+        uint fs = terrainFs;
         g.GetProgram(program, ProgramPropertyARB.LinkStatus, out int linked);
         if (linked == 0)
         {
             string log = g.GetProgramInfoLog(program);
+            terrainLinkSubmitted = false;
             throw new InvalidOperationException("Terrain shader link failed: " + log);
         }
         g.DetachShader(program, vs);
@@ -15322,6 +15380,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             eagleInstanceCount = 0;
             eagleUnsupported = false;
             programReady = false;
+            terrainLinkSubmitted = false;
         }
         if (forestProgram != 0)
         {

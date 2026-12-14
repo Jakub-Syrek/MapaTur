@@ -5677,8 +5677,14 @@ public partial class Terrain3DView : ContentView
             {
                 try
                 {
-                    (glRenderer ??= new Services.Terrain3DGlRenderer()).WarmUp();
+                    bool linking = (glRenderer ??= new Services.Terrain3DGlRenderer()).WarmUp();
                     warmCtx.ResetContext();
+                    if (linking)
+                    {
+                        // The terrain program links on driver threads; paint again soon to finish the rest
+                        // without ever blocking the UI thread on the link.
+                        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(100), Canvas.InvalidateSurface);
+                    }
                 }
                 catch (Exception ex)
                 {
