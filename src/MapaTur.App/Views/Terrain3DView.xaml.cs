@@ -1311,6 +1311,32 @@ public partial class Terrain3DView : ContentView
         return false;
     }
 
+#if WINDOWS
+    private static readonly bool MergeFrames =
+        Environment.GetEnvironmentVariable("MAPATUR_MERGE_FRAMES") == "1";
+    private FrameRequest? frameRequest;
+
+    private static bool QueueFrame(Action callback)
+    {
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        return queue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => callback());
+    }
+#endif
+
+    private void RequestCameraFrame(bool fromPaint = false)
+    {
+#if WINDOWS
+        if (MergeFrames)
+        {
+            frameRequest ??= new FrameRequest(QueueFrame, Canvas.InvalidateSurface);
+            frameRequest.Request();
+            return;
+        }
+#endif
+        if (fromPaint) { Dispatcher.Dispatch(Canvas.InvalidateSurface); }
+        else { Canvas.InvalidateSurface(); }
+    }
+
     private void OnAnimationTick(object? sender, EventArgs e)
     {
         // Repaint only when the 3D view is on screen, there's live atmosphere to animate, AND animated effects
@@ -1328,7 +1354,7 @@ public partial class Terrain3DView : ContentView
 #endif
         if (IsVisible && ((Atmosphere is not null && AtmosphereEffectsEnabled) || ShowAiDragons))
         {
-            Canvas.InvalidateSurface();
+            RequestCameraFrame();
         }
     }
 
@@ -1339,7 +1365,7 @@ public partial class Terrain3DView : ContentView
     public void Zoom(float scale)
     {
         controller.ApplyZoom(scale);
-        Canvas.InvalidateSurface();
+        RequestCameraFrame();
     }
 
     // Per-click steps for the on-screen control pads, sized so one tap produces a clearly
@@ -5600,7 +5626,7 @@ public partial class Terrain3DView : ContentView
         // detail tiles changed, so DON'T reframe (that would yank the camera) — just repaint.
         if (view.DetailStreamingEnabled)
         {
-            view.Canvas.InvalidateSurface();
+            view.RequestCameraFrame();
         }
         else
         {
@@ -5618,7 +5644,7 @@ public partial class Terrain3DView : ContentView
                 view.OnFlightDetailArrived(field);
             }
 
-            view.Canvas.InvalidateSurface();
+            view.RequestCameraFrame();
         }
     }
 
@@ -6146,7 +6172,7 @@ public partial class Terrain3DView : ContentView
         // NIGDY nie InvalidateSurface synchronicznie z wnętrza painta: SKGLView na Windows wykonuje wtedy
         // RenderFrame() od razu (paint w paincie) i przy klatkach >1 ms rekursja kończy się stack overflow
         // 0xc00000fd — zmierzone 08-08 (4×APPCRASH, dump: OnPaintSurface×N aż do wyczerpania stosu).
-        Dispatcher.Dispatch(Canvas.InvalidateSurface);
+        RequestCameraFrame(fromPaint: true);
     }
 
     private static readonly double harnessProcessStartMs = Environment.TickCount64;
@@ -7284,7 +7310,7 @@ public partial class Terrain3DView : ContentView
 
         float scale = MathF.Pow(1.1f, delta / 120f);
         controller.ApplyZoom(scale);
-        Canvas.InvalidateSurface();
+        RequestCameraFrame();
         e.Handled = true;
     }
 
@@ -7535,7 +7561,7 @@ public partial class Terrain3DView : ContentView
             controller.ApplyLookAround(dx, dy);
         }
 
-        Canvas.InvalidateSurface();
+        RequestCameraFrame();
         e.Handled = true;
     }
 

@@ -29,4 +29,9 @@
     <ProjectReference Include="..\..\src\MapaTur.Application\MapaTur.Application.csproj" />
   </ItemGroup>
 
+  <!-- FrameRequest is free of MAUI types: compile the App source here so its coalescing rules are tested. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\MapaTur.App\Views\FrameRequest.cs" Link="App\FrameRequest.cs" />
+  </ItemGroup>
+
 </Project>
