@@ -165,7 +165,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         "uniform vec3 uFogColor;\n" +
         "uniform float uFogDensity;\n" + // per-metre exponential AT the reference height; 0 = no aerial perspective
         "uniform float uFogRefZ;\n" +    // world-Z wysokości referencyjnej (metry × Pion) — tu gęstość = uFogDensity
-        "uniform float uFogInvH;\n" +    // 1/(H×Pion); <=0 = tor legacy (jednorodna mgła) — wyłącznik MAPATUR_HEIGHT_FOG=0
+        "uniform float uFogInvH;\n" +    // 1/(H×Pion); <=0 = tor legacy (jednorodna mgła)
         "uniform float uFogCamZ;\n" +    // STABILNY world-Z kamery (render-frame Z bywa re-kotwiczony — lekcja śniegu)
         "uniform vec3 uFogSunColor;\n" + // tint in-scatter (Mie) przy patrzeniu pod słońce; w nocy == uFogColor
                                          // Mgła WYSOKOŚCIOWA (task #4, 2026-08-08) — LUSTRO HeightFog.OpticalDepth
@@ -2887,9 +2887,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private int terrainFogCamZLocation = -1;
     private int terrainFogSunColorLocation = -1;
 
-    // task #4: wyłącznik mgły wysokościowej (0 = tor legacy przez uFogInvH<=0) — odwracalność A/B.
-    private static readonly bool HeightFogEnabled =
-        Environment.GetEnvironmentVariable("MAPATUR_HEIGHT_FOG") != "0";
     private int terrainCameraPosLocation = -1;
     private int terrainCloudAltitudeLocation = -1;
     private int terrainCloudNoiseScaleLocation = -1;
@@ -2953,8 +2950,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private uint skyVbo;
 
     // Task #5: niebo Hoska–Wilkiego — lokacje uniformów (uHw0..uHw8 + rad/exposure/blend), cache stanu
-    // (cook tylko przy zmianie elewacji o ≥0,1°; turbidity/albedo stałe v1: 3.0 / 0.3 — czyste alpejskie)
-    // i wyłącznik env MAPATUR_HW_SKY=0 (blend=0 ⇒ tor legacy bit-identyczny).
+    // (cook tylko przy zmianie elewacji o ≥0,1°; turbidity/albedo stałe v1: 3.0 / 0.3 — czyste alpejskie).
     private readonly int[] skyHwConfigLocations = new int[9];
     private int skyHwRadLocation = -1;
     private int skyHwExposureLocation = -1;
@@ -2984,14 +2980,9 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 
     // Task #6: ambient hemisferyczny z kopuły HW — chroma całki irradiancji (luminancja=1, jasność
     // kotwiczy tor terenu do legacy) + blend nieba z bieżącej klatki (ambient śledzi ekranowe niebo,
-    // NIGDY pass cieni — inwariant rozdzielności kolor↔cień). Wyłącznik: MAPATUR_HW_AMBIENT=0.
+    // NIGDY pass cieni — inwariant rozdzielności kolor↔cień).
     private Vector3 hwAmbientChroma = Vector3.One;
     private float hwSkyBlendFrame;
-    private static readonly bool HwAmbientEnabled =
-        Environment.GetEnvironmentVariable("MAPATUR_HW_AMBIENT") != "0";
-
-    private static readonly bool HwSkyEnabled =
-        Environment.GetEnvironmentVariable("MAPATUR_HW_SKY") != "0";
 
     // Night-sky star program: catalog stars drawn as point sprites in the sky pass (after the gradient).
     // The VBO holds (dir.xyz, magnitude) per above-horizon star and is re-uploaded only when the Julian-Date
@@ -4357,7 +4348,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 
         ProbeS3tc(gl); // decide BC1 vs RGBA once, BEFORE the storage is allocated (format is immutable)
         int px = det05Grid.CellPx;
-        if (usePages && det05Bc1On && Det05TailsEnabled && TryAllocateDet05TailMode(gl, px))
+        if (usePages && det05Bc1On && TryAllocateDet05TailMode(gl, px))
         {
             return;
         }
@@ -6797,10 +6788,10 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             // Task #5: niebo HW. Cook (drogi CPU-owo względem klatki: Bezier ×4×10 parametrów) tylko przy
             // zmianie elewacji o ≥0,1°; rampa zmierzchu -4°..+2° → blend 0..1 (model dzienny); ekspozycja
             // kotwiczy luminancję zenitu HW do uSkyZenith zaakceptowanej palety (jasność zostaje, HW dodaje
-            // rozkład). Wyłącznik: MAPATUR_HW_SKY=0.
+            // rozkład).
             float sunElevRad = MathF.Asin(Math.Clamp(atmosphere.SunDirection.Z, -1f, 1f));
             float sunElevDeg = sunElevRad * 180f / MathF.PI;
-            float hwBlend = HwSkyEnabled ? Math.Clamp((sunElevDeg + 4f) / 6f, 0f, 1f) : 0f;
+            float hwBlend = Math.Clamp((sunElevDeg + 4f) / 6f, 0f, 1f);
             if (hwBlend > 0f)
             {
                 int deciDeg = (int)MathF.Round(MathF.Max(sunElevDeg, 0f) * 10f);
@@ -7020,12 +7011,12 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             // Task #6: chromatyczność ambientu z kopuły HW (ta sama, którą widać na niebie), luminancja
             // ZAKOTWICZONA do legacy — kontrast/jasność sceny bez zmian, zmienia się wyłącznie odcień
             // wypełnienia cienia (chłodny w południe, ciepły o zachodzie). Ta sama rampa zmierzchu co
-            // niebo; przy MAPATUR_HW_SKY=0 lub MAPATUR_HW_AMBIENT=0 tor legacy co do bitu.
+            // niebo.
             // Siła chromy 0.4: cień dostaje ~40% chromy skylightu, reszta = neutralny bounce od
             // nasłonecznionego otoczenia (którego całka kopuły nie modeluje). Pełna chroma (1.0) dawała
             // indygo: kwartyl cienia w południe RGB [15|26|47], saturacja 0.66 vs 0.37 legacy (pomiar
             // 08-08, 15 par autoshotów); 0.4 celuje w ~0.48 — chłodno, ale granit zostaje granitem.
-            if (HwAmbientEnabled && hwSkyBlendFrame > 0f && hwSkyState is not null)
+            if (hwSkyBlendFrame > 0f && hwSkyState is not null)
             {
                 const float HwAmbientChromaStrength = 0.4f;
                 float lumLegacy = (0.2126f * skyAmbient.X) + (0.7152f * skyAmbient.Y) + (0.0722f * skyAmbient.Z);
@@ -7162,9 +7153,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // stałe z jedynego źródła prawdy HeightFog (lustro w shaderze). uFogInvH<=0 = tor legacy.
         float fogExag = lightFrame.VerticalExaggeration > 0f ? lightFrame.VerticalExaggeration : 1f;
         float fogRefZ = (float)MapaTur.Application.Terrain.HeightFog.ReferenceAltitudeMeters * fogExag;
-        float fogInvH = HeightFogEnabled
-            ? 1f / ((float)MapaTur.Application.Terrain.HeightFog.ScaleHeightMeters * fogExag)
-            : 0f;
+        float fogInvH = 1f / ((float)MapaTur.Application.Terrain.HeightFog.ScaleHeightMeters * fogExag);
         Vector3 fogSunColor = KillFx.Contains("inscatter") ? fogColor : (atmosphere?.FogSunColor ?? fogColor);
         gl.Uniform1(terrainFogRefZLocation, fogRefZ);
         gl.Uniform1(terrainFogInvHLocation, fogInvH);

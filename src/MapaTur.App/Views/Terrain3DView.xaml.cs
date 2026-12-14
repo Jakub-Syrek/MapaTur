@@ -1312,10 +1312,8 @@ public partial class Terrain3DView : ContentView
     }
 
 #if WINDOWS
-    // Coalesced low-priority repaints: on by default since the owner accepted them in the exe on 2026-12-14
-    // (drag and zoom). MAPATUR_MERGE_FRAMES=0 restores the direct invalidate path.
-    private static readonly bool MergeFrames =
-        Environment.GetEnvironmentVariable("MAPATUR_MERGE_FRAMES") != "0";
+    // Camera repaints are coalesced into one pending low-priority dispatcher callback (owner accepted
+    // 2026-12-14), so normal UI work is not starved while the camera moves.
     private FrameRequest? frameRequest;
 
     private static bool QueueFrame(Action callback)
@@ -1328,15 +1326,12 @@ public partial class Terrain3DView : ContentView
     private void RequestCameraFrame(bool fromPaint = false)
     {
 #if WINDOWS
-        if (MergeFrames)
-        {
-            frameRequest ??= new FrameRequest(QueueFrame, Canvas.InvalidateSurface);
-            frameRequest.Request();
-            return;
-        }
-#endif
+        frameRequest ??= new FrameRequest(QueueFrame, Canvas.InvalidateSurface);
+        frameRequest.Request();
+#else
         if (fromPaint) { Dispatcher.Dispatch(Canvas.InvalidateSurface); }
         else { Canvas.InvalidateSurface(); }
+#endif
     }
 
     private void OnAnimationTick(object? sender, EventArgs e)
@@ -1397,10 +1392,8 @@ public partial class Terrain3DView : ContentView
     // ── Pady Skia (task #8, 2026-08-26): na Windows XAML-owe AltitudePad/PanTiltPad nałożone na
     // SwapChainPanel pompują powierzchnie kompozycji WinUI w dedicated VRAM (~90% pełzania gpuDed —
     // ślad ETW VidMm + bieg CHROME=0, docs/HANDOFF-2026-08-26-task8-xaml-pady-werdykt.md), więc pady
-    // są rysowane Skią WEWNĄTRZ powierzchni GL, a XAML-owe zostają ukryte. MAPATUR_XAML_PADS=1 wraca
-    // do padów XAML (fallback / A/B pomiarowe). Inne platformy: XAML bez zmian (problemu nie mają).
-    private static readonly bool UseSkiaPads = OperatingSystem.IsWindows()
-        && Environment.GetEnvironmentVariable("MAPATUR_XAML_PADS") != "1";
+    // są rysowane Skią WEWNĄTRZ powierzchni GL, a XAML-owe zostają ukryte. Inne platformy: XAML bez zmian (problemu nie mają).
+    private static readonly bool UseSkiaPads = OperatingSystem.IsWindows();
 
     private bool skiaPadsVisible = true;
     private IReadOnlyList<CameraPadButton> skiaPadLayout = [];
@@ -7641,14 +7634,6 @@ public partial class Terrain3DView : ContentView
                     {
                         r.UsePackedBase = !r.UsePackedBase;
                         orthoPathDirty = true;
-                        Canvas.InvalidateSurface();
-                    }
-                    e.Handled = true; return;
-                case Windows.System.VirtualKey.Number6:
-                    if (!e.KeyStatus.WasKeyDown)
-                    {
-                        r.PageReachGate = !r.PageReachGate;
-                        Serilog.Log.Information("[OrthoPages] reach gate={Gate}", r.PageReachGate);
                         Canvas.InvalidateSurface();
                     }
                     e.Handled = true; return;

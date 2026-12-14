@@ -74,10 +74,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer
     private static readonly int? Det05SlotOverride =
         int.TryParse(Environment.GetEnvironmentVariable("MAPATUR_DET05_SLOTS"), out int slots) ? slots : null;
 
-    // Skip mip 0/1 regions that the GPU cannot sample at the current eye distance (on by default in
-    // page mode; MAPATUR_PAGE_REACH=0 or key 6 turns it off for A/B).
-    public bool PageReachGate { get; set; } = Environment.GetEnvironmentVariable("MAPATUR_PAGE_REACH") != "0";
-
     public bool UsePackedBase { get; set; } = OperatingSystem.IsWindows()
         && Environment.GetEnvironmentVariable("MAPATUR_ORTHO_BASE_BC1") == "1";
     public bool PackedBaseFailed { get; set; }
@@ -273,8 +269,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer
         var cells = fine ? det05Cells : det25Cells;
         var (origin, pitch, size) = DetailGridWorld(grid, detailAnchorMesh!);
         // Mips 0/1 beyond this eye distance are never sampled; the tail alone renders the same pixels.
-        double fineReach = !PageReachGate ? double.PositiveInfinity
-            : OrthoStreamPolicy.FineMipReachMeters(focalPixels, grid.ResMeters) * size.X / (grid.CellPx * grid.ResMeters);
+        double fineReach = OrthoStreamPolicy.FineMipReachMeters(focalPixels, grid.ResMeters) * size.X / (grid.CellPx * grid.ResMeters);
         bool fullSlotObtainable = fine && det05TailMode && CanObtainFullSlot();
         rankVacancies = maxPageJobs - pageJobs.Count;
         var rank = new RankContext(fine, grid.ResMeters, size, camera, fineReach, fullSlotObtainable);
@@ -512,8 +507,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer
 
     // Page tail mode (D1, 2026-12-14): every 5 cm cell in the ring keeps only its tail (mip 2+, 1/16 of
     // the chain) in array C; mips 0/1 need one of N full slots in array A, taken only where they are
-    // within reach of the eye. MAPATUR_DET05_TAILS=0 restores full chains for all cells.
-    private static readonly bool Det05TailsEnabled = Environment.GetEnvironmentVariable("MAPATUR_DET05_TAILS") != "0";
+    // within reach of the eye. Full chains for all cells remain only as the fallback when tail allocation fails.
 
     private static readonly int Det05FullSlots =
         int.TryParse(Environment.GetEnvironmentVariable("MAPATUR_DET05_FULL"), out int full) && full > 0 ? full : 32;
