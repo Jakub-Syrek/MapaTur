@@ -39,7 +39,7 @@ Pełny opis: `docs/PACKAGES.md` (runbook) + `docs/PACKAGES-architecture.md` (tec
 Volume `mapatur-volume`→`/data`, domena **https://mapatur-production.up.railway.app** (`/healthz`=ok).
 - Wgrane paczki: `tatry-ortho` v1 (516 MB) + `tatry-dem-base` v1 (30 MB) + `manifest.json`. Prod-zweryfikowane (GET/HEAD/Range/SHA).
 - **Upload na volume:** endpoint `PUT /admin/upload/{*relPath}` chroniony nagłówkiem `X-Upload-Token` == env `UPLOAD_TOKEN`.
-  Token tej sesji: `32eaab475e5f4c3df6a2805ebdda12a7c01a9bbb` (też w `%TEMP%\mapatur-upload-token.txt`). **Do rotacji/usunięcia** gdy niepotrzebny (usuń `UPLOAD_TOKEN` → endpoint 404).
+  Token: USUNIĘTY z tego pliku 2026-10-22 (był tu jawnie od 06-17 w PUBLICZNYM repo + incydent magazynu sekretów Railway 10-21 → spalony, do skasowania na Railway). Zasada: `UPLOAD_TOKEN` ustawiać na Railway TYLKO na czas uploadu, kasować po nim (endpoint → 404), NIGDY nie zapisywać w repo/handoffie.
 - Pułapki Railway: (1) Dockerfile `VOLUME` ODRZUCONY („use Railway Volumes") → usunąć linię; (2) „Generate Domain" wymaga
   DZIAŁAJĄCEGO serwisu + pyta o target port → **8080** (z `EXPOSE 8080`); (3) volume zasilasz endpointem, nie UI.
 

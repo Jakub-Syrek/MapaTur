@@ -1355,7 +1355,7 @@
   {
    "temat": "Token uploadu Railway (UPLOAD_TOKEN) wpisany JAWNIE do handoffu i oznaczony 'do rotacji/usuniecia' — rotacji brak",
    "zrodlo": "docs/HANDOFF-packages-and-stripes.md (Watek 1, sekcja serwer)",
-   "cytat": "Token tej sesji: 32eaab475e5f4c3df6a2805ebdda12a7c01a9bbb (też w %TEMP%\\mapatur-upload-token.txt). Do rotacji/usunięcia gdy niepotrzebny (usuń UPLOAD_TOKEN → endpoint 404).",
+   "cytat": "Token tej sesji: <USUNIETY Z PLIKU 2026-10-22 — spalony; byl jawnie w publicznym repo od 06-17> (też w %TEMP%\\mapatur-upload-token.txt). Do rotacji/usunięcia gdy niepotrzebny (usuń UPLOAD_TOKEN → endpoint 404).",
    "kategoria": "dlug-techniczny",
    "waga": "wysoka",
    "sladDomkniecia": "brak sladu rotacji; token w plaintext siedzi dalej w docs/HANDOFF-packages-and-stripes.md:42, a HANDOFF-2026-06-21 tylko powtarza 'oznaczony do-rotacji'. Endpoint /admin/upload nadal opisany jako czynny w docs/PACKAGES.md"
