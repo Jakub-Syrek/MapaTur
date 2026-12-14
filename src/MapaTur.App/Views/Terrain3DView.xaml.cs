@@ -1179,7 +1179,11 @@ public partial class Terrain3DView : ContentView
         if (serialized != lastSavedCameraSerialized)
         {
             lastSavedCameraSerialized = serialized;
-            CameraState = serialized; // flows to the view-model → settings store
+            // A deterministic comparison pose is temporary. Keep the user's last camera.
+            if (string.IsNullOrEmpty(HarnessStartPose))
+            {
+                CameraState = serialized; // flows to the view-model → settings store
+            }
 
             // TEST HARNESS: sync pozy dla agenta (czyta %TEMP%\mapatur-pose.txt podczas testu manualnego).
             try { System.IO.File.WriteAllText(HarnessPosePath, serialized); }
@@ -7601,6 +7605,25 @@ public partial class Terrain3DView : ContentView
                 case Windows.System.VirtualKey.Number1: r.BakedShadowComp = 0f; Serilog.Log.Information("[BakedShadow] comp=0"); e.Handled = true; return;
                 case Windows.System.VirtualKey.Number2: r.BakedShadowComp = 0.5f; Serilog.Log.Information("[BakedShadow] comp=0.5"); e.Handled = true; return;
                 case Windows.System.VirtualKey.Number3: r.BakedShadowComp = 1.0f; Serilog.Log.Information("[BakedShadow] comp=1.0"); e.Handled = true; return;
+                case Windows.System.VirtualKey.Number4:
+                    if (!e.KeyStatus.WasKeyDown) { r.TogglePageStreaming(); Canvas.InvalidateSurface(); }
+                    e.Handled = true; return;
+                case Windows.System.VirtualKey.Number5:
+                    if (!e.KeyStatus.WasKeyDown)
+                    {
+                        r.UsePackedBase = !r.UsePackedBase;
+                        orthoPathDirty = true;
+                        Canvas.InvalidateSurface();
+                    }
+                    e.Handled = true; return;
+                case Windows.System.VirtualKey.Number6:
+                    if (!e.KeyStatus.WasKeyDown)
+                    {
+                        r.PageReachGate = !r.PageReachGate;
+                        Serilog.Log.Information("[OrthoPages] reach gate={Gate}", r.PageReachGate);
+                        Canvas.InvalidateSurface();
+                    }
+                    e.Handled = true; return;
                 // '0' toggles the hi-res ortho detail overlay (A/B): OFF = the plain base ortho everywhere.
                 case Windows.System.VirtualKey.Number0:
                     r.OrthoDetailEnabled = !r.OrthoDetailEnabled;
@@ -8804,6 +8827,8 @@ public partial class Terrain3DView : ContentView
     // Decoded ortho tiles cached by their path signature, so re-entering 3D (which rebuilds the renderer)
     // re-uploads from memory instead of decoding the large PNGs from disk every time.
     private string? cachedOrthoSignature;
+    private string? packedBaseSignature;
+    private Task<MapaTur.Infrastructure.Terrain.OrthoBasePack[]?>? packedBaseTask;
     private List<(byte[] Rgba, int Width, int Height)>? cachedOrthoDecoded;
 
     // Forest (instanced trees) placed once per mesh from the DEM + ortho frame, cached by the tiles
@@ -8963,6 +8988,13 @@ public partial class Terrain3DView : ContentView
             double dbgPreRenderMs = dbgSwapPaintActive ? dbgPaintWatch.Elapsed.TotalMilliseconds : 0;
             long perfRenderT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             uint terrainTextureId = glRenderer.Render(width, height, tiles, Camera, Trails, Raster, Route, Roads, EffectiveAtmosphere, forest, DetailElevation, ShowNightSky ? DateOnly.FromDateTime(DateTime.Now) : null, ExposedRoutes, ShowSauronTower, ShowEagles, AtmosphereEffectsEnabled, OffTrailTracks);
+            if (glRenderer.PackedBaseFailed)
+            {
+                glRenderer.UsePackedBase = false;
+                glRenderer.PackedBaseFailed = false;
+                orthoPathDirty = true;
+                Dispatcher.Dispatch(Canvas.InvalidateSurface);
+            }
             // Context-loss (2026-08-09): renderer pominął kafle z oddanymi tablicami CPU — poproś hosta
             // o pełny rebuild sceny LOD od źródła (kamera zostaje). Debounce 120 s: rebuild trwa ~65 s
             // (zmierzone), a STARE kafle podnoszą flagę przez cały ten czas — 30 s dawało drugi,
@@ -9050,6 +9082,11 @@ public partial class Terrain3DView : ContentView
 
         string signature = string.Join("|", paths);
         TryLoadOrthoDetailPoc(renderer, paths);
+        if (renderer.UsePackedBase && TryApplyPackedBase(renderer, paths, signature))
+        {
+            return;
+        }
+
         if (signature == cachedOrthoSignature && cachedOrthoDecoded is not null)
         {
             renderer.SetOrthoTextures(cachedOrthoDecoded);
@@ -9132,6 +9169,51 @@ public partial class Terrain3DView : ContentView
         orthoPathDirty = true; // poll again next paint
     }
 
+    // Keep the accepted PNG path as a whole-set fallback. Mixing individual cells from two
+    // encodings would put a colour boundary inside the base and change positional tile IDs.
+    private bool TryApplyPackedBase(
+        Services.Terrain3DGlRenderer renderer, IReadOnlyList<string> paths, string signature)
+    {
+        if (packedBaseTask is null || signature != packedBaseSignature)
+        {
+            packedBaseSignature = signature;
+            string[] ordered = paths.ToArray();
+            packedBaseTask = Task.Run(() =>
+            {
+                var packs = new MapaTur.Infrastructure.Terrain.OrthoBasePack[ordered.Length];
+                for (int i = 0; i < ordered.Length; i++)
+                {
+                    if (MapaTur.Infrastructure.Terrain.OrthoBasePack.TryLoad(ordered[i]) is not { } pack)
+                    {
+                        Serilog.Log.Warning("[OrthoBase] Incomplete BC1 base, using the PNG set");
+                        return null;
+                    }
+
+                    packs[i] = pack;
+                }
+
+                return packs;
+            });
+            _ = packedBaseTask.ContinueWith(
+                _ => MainThread.BeginInvokeOnMainThread(() => Canvas.InvalidateSurface()),
+                TaskScheduler.Default);
+        }
+
+        if (!packedBaseTask.IsCompleted)
+        {
+            orthoPathDirty = true;
+            return true;
+        }
+
+        if (packedBaseTask.IsCompletedSuccessfully && packedBaseTask.Result is { } ready)
+        {
+            renderer.SetPackedBase(ready);
+            return true;
+        }
+
+        return false;
+    }
+
     // In-flight background ortho decode + the path signature it was started for (stale results are dropped).
     private Task<List<(byte[] Rgba, int Width, int Height)>>? orthoDecodeTask;
     private string? orthoDecodeSignature;
@@ -9156,7 +9238,7 @@ public partial class Terrain3DView : ContentView
 
     // Production ortho detail is `.opk`-only. Missing or invalid packages expose the lower resident tier;
     // runtime never decodes WebP or manufactures replacement cells.
-    private void SetupOrthoDetailStreaming(Services.Terrain3DGlRenderer renderer, IReadOnlyList<string>? basePaths)
+    private async Task SetupOrthoDetailStreamingAsync(Services.Terrain3DGlRenderer renderer, IReadOnlyList<string> basePaths)
     {
         string? demDir = basePaths is { Count: > 0 } ? System.IO.Path.GetDirectoryName(basePaths[0]) : null;
         string? root = demDir is null ? null : System.IO.Path.Combine(demDir, "ortho-detail", MapaTur.Domain.Regions.MountainRegions.Default.DetailLattice.PathSegment);
@@ -9174,19 +9256,45 @@ public partial class Terrain3DView : ContentView
             return;
         }
 
+        string det1mOpk = System.IO.Path.Combine(root, "opk", "det1m");
+        var (coarse, oneMetre, baseReservation) = await Task.Run(() => (
+            MapaTur.Application.Terrain.OrthoPackIndex.Load(System.IO.Path.Combine(det25Opk, "index.bin")),
+            MapaTur.Application.Terrain.OrthoPackIndex.Load(System.IO.Path.Combine(det1mOpk, "index.bin")),
+            ReserveBaseTextures(basePaths)));
+        if (!ReferenceEquals(renderer, glRenderer)) { return; }
         var grid = new MapaTur.Application.Terrain.OrthoDetailGrid();
-        renderer.Det1mPackDir = System.IO.Path.Combine(root, "opk", "det1m");
+        renderer.Det1mPackDir = det1mOpk;
         renderer.Det25OpkDir = det25Opk;
         var policy = new MapaTur.Application.Terrain.OrthoDetailResidencyPolicy(
             grid, ringRadiusMeters: OperatingSystem.IsWindows() ? 5000.0 : 1500.0,
             fastMotionSpeedMps: 25.0, prefetchLeadMeters: 400.0);
-        renderer.SetOrthoDetailStreaming(grid, policy);
+        renderer.SetOrthoDetailStreaming(grid, policy, coarse, oneMetre, baseReservation);
         Serilog.Log.Information("[OrthoDetailStream] det25 `.opk` streaming wired from {Dir}", det25Opk);
+        Dispatcher.Dispatch(Canvas.InvalidateSurface);
+        await SetupDet05StreamingAsync(renderer, basePaths);
+    }
+
+    // Reserve the PNG fallback even when testing BC1. Read headers without decoding the images.
+    private static long ReserveBaseTextures(IReadOnlyList<string> paths)
+    {
+        const int cap = MapaTur.Application.Terrain.OrthoDistanceTier.NearCapPx;
+        long bytes = 0;
+        foreach (string path in paths)
+        {
+            using var codec = SkiaSharp.SKCodec.Create(path);
+            int width = codec?.Info.Width ?? cap;
+            int height = codec?.Info.Height ?? cap;
+            int factor = MapaTur.Application.Terrain.OrthoCellDownsampler.DownscaleFactor(width, height, cap);
+            bytes += MapaTur.Application.Terrain.OrthoVramBudget.CellResidentBytes(
+                (width + factor - 1) / factor, (height + factor - 1) / factor);
+        }
+
+        return bytes;
     }
 
     private const int Det05PitchTiles = 16;
 
-    private bool SetupDet05Streaming(Services.Terrain3DGlRenderer renderer, IReadOnlyList<string>? basePaths)
+    private async Task SetupDet05StreamingAsync(Services.Terrain3DGlRenderer renderer, IReadOnlyList<string>? basePaths)
     {
         string? demDir = basePaths is { Count: > 0 } ? System.IO.Path.GetDirectoryName(basePaths[0]) : null;
         string? root = demDir is null ? null : System.IO.Path.Combine(demDir, "ortho-detail", MapaTur.Domain.Regions.MountainRegions.Default.DetailLattice.PathSegment);
@@ -9202,12 +9310,16 @@ public partial class Terrain3DView : ContentView
             ? System.IO.Path.GetFullPath(det05Override)
             : System.IO.Path.Combine(root, "opk", "det05");
         string indexPath = System.IO.Path.Combine(det05Opk, "index.bin");
-        MapaTur.Application.Terrain.OrthoPackIndex? index =
-            MapaTur.Application.Terrain.OrthoPackIndex.Load(indexPath);
+        var index = await Task.Run(() => MapaTur.Application.Terrain.OrthoPackIndex.Load(indexPath));
+        if (!ReferenceEquals(renderer, glRenderer))
+        {
+            return;
+        }
+
         if (index is null)
         {
             Serilog.Log.Information("[OrthoDetail05] det05 `.opk` unavailable ({Dir}) — det25 remains visible", det05Opk);
-            return false;
+            return;
         }
 
         var grid = new MapaTur.Application.Terrain.OrthoDetailGrid(
@@ -9218,11 +9330,11 @@ public partial class Terrain3DView : ContentView
         renderer.SetOrthoDetail05Streaming(grid, Coverage, index); // reuse — bez drugiego Load 1,14 mln kafli na wątku paintu
         Serilog.Log.Information("[OrthoDetail05] det05 `.opk` streaming wired from {Dir} ({N} groups)",
             det05Opk, index.Cells.Count);
-        return true;
+        Dispatcher.Dispatch(Canvas.InvalidateSurface);
     }
 
     private bool orthoDetailPocLoaded;
-    private void TryLoadOrthoDetailPoc(Services.Terrain3DGlRenderer renderer, IReadOnlyList<string>? basePaths)
+    private void TryLoadOrthoDetailPoc(Services.Terrain3DGlRenderer renderer, IReadOnlyList<string> basePaths)
     {
         if (orthoDetailPocLoaded)
         {
@@ -9230,8 +9342,9 @@ public partial class Terrain3DView : ContentView
         }
 
         orthoDetailPocLoaded = true;
-        SetupOrthoDetailStreaming(renderer, basePaths);
-        _ = SetupDet05Streaming(renderer, basePaths);
+        _ = SetupOrthoDetailStreamingAsync(renderer, basePaths.ToArray()).ContinueWith(
+            t => Serilog.Log.Warning(t.Exception, "[OrthoDetailStream] Could not open the pack indexes"),
+            TaskContinuationOptions.OnlyOnFaulted);
     }
 
     private static (byte[] Rgba, int Width, int Height)? DecodeOrtho(string path)

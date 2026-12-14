@@ -71,6 +71,27 @@ public static class MauiProgram
                 nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(native);
                 Microsoft.UI.WindowId windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
                 var appWindow = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(windowId);
+                // Optional harness placement, before activation. Never fall back to the primary
+                // display when a specific test monitor was requested and has disappeared.
+                if (Environment.GetEnvironmentVariable("MAPATUR_TEST_DISPLAY") is { Length: > 0 } bounds)
+                {
+                    string[] parts = bounds.Split(',');
+                    var target = parts.Length == 4 && int.TryParse(parts[0], out int x) && int.TryParse(parts[1], out int y)
+                        ? Microsoft.UI.Windowing.DisplayArea.GetFromPoint(
+                            new Windows.Graphics.PointInt32(x + 1, y + 1), Microsoft.UI.Windowing.DisplayAreaFallback.None)
+                        : null;
+                    var r = target?.OuterBounds ?? default;
+                    if (target is null || target.IsPrimary || $"{r.X},{r.Y},{r.Width},{r.Height}" != bounds)
+                    {
+                        Log.Warning("[Harness] Test display {Bounds} unavailable", bounds);
+                        native.Close();
+                        return;
+                    }
+
+                    appWindow.MoveAndResize(target.WorkArea);
+                    Log.Information("[Harness] Test display {Bounds}", bounds);
+                }
+
                 if (!string.IsNullOrWhiteSpace(recordFrame)
                     && TryApplyRecordFrame(appWindow, windowId, recordFrame))
                 {

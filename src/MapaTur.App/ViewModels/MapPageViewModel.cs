@@ -1564,7 +1564,7 @@ public sealed partial class MapPageViewModel : ObservableObject
     /// session's download), falling back to a live Overpass fetch only when nothing is cached. An offline
     /// fetch fails quietly. Best-effort — never blocks startup.
     /// </summary>
-    private async Task LoadOrFetchTrailsOnStartupAsync()
+    private async Task LoadOrFetchTrailsOnStartupAsync(bool cacheOnly = false)
     {
         if (!ShowTrails || rawTrails is not null || TerrainRaster is not { } raster)
         {
@@ -1585,7 +1585,10 @@ public sealed partial class MapPageViewModel : ObservableObject
             logger.LogWarning(ex, "Startup cached-trail load failed");
         }
 
-        await DownloadTrailsForViewportAsync().ConfigureAwait(true);
+        if (!cacheOnly)
+        {
+            await DownloadTrailsForViewportAsync().ConfigureAwait(true);
+        }
     }
 
     // Auto-sync szlaków całych Tatr (region C, jeden box — to kadry-wycinki gubiły łączniki).
@@ -5430,6 +5433,7 @@ public sealed partial class MapPageViewModel : ObservableObject
             return;
         }
         autoLoadAttempted = true;
+        bool fetchMissingTrails = false;
 
         try
         {
@@ -5557,14 +5561,10 @@ public sealed partial class MapPageViewModel : ObservableObject
                 logger.LogInformation("Auto-loaded {Count} pre-bundled trails from {Path}", trails.Count, trailsPath);
             }
 
-            // Default-ON trails: if nothing was bundled, seat them offline-first from the SQLite cache (or
-            // fetch when online + uncached) so the map shows trails without a manual toggle.
-            await LoadOrFetchTrailsOnStartupAsync().ConfigureAwait(true);
-
-            // Auto-sync CAŁYCH Tatr (szlaki + perci) raz na tydzień — bezwarunkowo, bo box jest stały
-            // („wszystkie szlaki powinny się pobierać same", user 08-05). NIE wewnątrz LoadOrFetch...:
-            // tamten guard (raster/rawTrails) ubijał sync na starcie direct-LOD.
-            await AutoSyncTatraTrailsAsync().ConfigureAwait(true);
+            // Only local data may delay the first scene. A slow Overpass response used to
+            // prevent even assigning the ortho path on direct-LOD startup.
+            await LoadOrFetchTrailsOnStartupAsync(cacheOnly: true).ConfigureAwait(true);
+            fetchMissingTrails = ShowTrails && rawTrails is null && TerrainRaster is not null;
 
             // Restore the user's saved tourist route (stops persist across restarts). Best-effort: the stop
             // markers come back now; the route LINE draws once trails are available (bundled above, or after a
@@ -5626,6 +5626,7 @@ public sealed partial class MapPageViewModel : ObservableObject
         {
             logger.LogError(ex, "Auto-load failed");
             // Auto-load is best-effort; manual pickers remain available.
+            return;
         }
         finally
         {
@@ -5633,6 +5634,14 @@ public sealed partial class MapPageViewModel : ObservableObject
             // (whose finally normally clears this) never runs — without this line the user would be trapped
             // behind a blocking spinner telling them to load data they cannot reach.
             IsInitialLoading = false;
+        }
+
+        // The weekly sync covers the entire region even during direct LOD startup.
+        // ApplyTrailsAsync also restores the planned line when its input arrives.
+        await AutoSyncTatraTrailsAsync().ConfigureAwait(true);
+        if (fetchMissingTrails && ShowTrails && rawTrails is null)
+        {
+            await DownloadTrailsForViewportAsync().ConfigureAwait(true);
         }
     }
 

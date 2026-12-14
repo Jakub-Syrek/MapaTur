@@ -22,7 +22,7 @@ namespace MapaTur.App.Services;
 /// the full-resolution terrain renders correctly from any angle. Per-tile GPU buffers are uploaded once
 /// and cached; only the MVP uniform changes per frame.
 /// </summary>
-internal sealed unsafe class Terrain3DGlRenderer : IDisposable
+internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 {
     // Terrain vertex shader: carries the UNSHADED base colour, world-space normal, UV and world-space
     // position to the fragment stage. Position is needed so the fragment can compute an exponential-fog
@@ -61,6 +61,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     private const string TerrainFragmentShaderSource =
         "#version 300 es\n" +
         "precision highp float;\n" +
+        "precision highp int;\n" +
         "precision highp sampler2D;\n" +
         "in vec4 vColor;\n" +
         "in vec3 vNormal;\n" +
@@ -87,7 +88,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         "uniform sampler2D uOrtho;\n" +
         "uniform int uUseOrtho;\n" +
         "uniform float uOrthoGlobalFade;\n" +  // 1 = full ortho, 0 = hypsometric ("2D map" mode fade)
-        "uniform vec2 uOrthoTexel;\n" + // (1/width, 1/height) of the bound ortho texture
+        "uniform vec2 uOrthoUvScale;\n" + // Source rectangle in the padded GPU texture.
         "uniform vec2 uOrthoMinXY;\n" +     // ortho coverage AABB (world XY about the scene anchor) — beyond it the UV clamps
         "uniform vec2 uOrthoMaxXY;\n" +
         "uniform float uOrthoBlendMeters;\n" + // soft fade ortho→hypsometric at the coverage edge; 0 = no cull (pure ortho)
@@ -394,6 +395,21 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         "  return vec4(nw.x, nw.y - uDet05CellSize.y, nw.x + uDet05CellSize.x, nw.y);\n" +
         "}\n" +
         // Same colour law as applyOrthoDetail mode 1 (conditional tone harmonisation) — KONTRAKT-ORTO §1.
+        // The coverage mask lives in the existing hash uniform. Never filter across the edge
+        // of a region that still contains the previous slot owner's L0/L1 bytes.
+        "int readyLod(ivec2 bestHit, vec2 uv, vec2 ts, vec2 gx, vec2 gy){\n" +
+        "  int lod = (bestHit.y >> 8) & 255; if (lod == 0) return 0;\n" +
+        "  uint mask = uint(bestHit.y) >> 16; if (mask == 0u) return lod;\n" +
+        "  vec2 margin = (abs(gx) + abs(gy)) + vec2(4.0) / ts;\n" +
+        "  ivec2 lo = ivec2(clamp(floor(4.0 * (uv - margin)), vec2(0), vec2(3)));\n" +
+        "  ivec2 hi = ivec2(clamp(floor(4.0 * (uv + margin)), vec2(0), vec2(3)));\n" +
+        "  uint row = ((1u << uint(hi.x - lo.x + 1)) - 1u) << uint(lo.x);\n" +
+        "  uint needed = 0u;\n" +
+        "  for (int iy = 0; iy < 4; ++iy) {\n" +
+        "    if (iy >= lo.y && iy <= hi.y) needed |= row << uint(4 * iy);\n" +
+        "  }\n" +
+        "  return (mask & needed) == needed ? 0 : lod;\n" +
+        "}\n" +
         "vec3 applyOrthoDet05Array(vec2 wxy, vec3 baseC, float blendM){\n" +
         "  if (uUseDet05Arr != 1) return baseC;\n" +
         "  vec2 wdx = dFdx(wxy), wdy = dFdy(wxy);\n" + // gradienty świata PRZED wyborem celi — patrz applyOrthoDet25Arr
@@ -413,7 +429,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         "    }}\n" +
         "  }\n" +
         "  if (bestHit.x < 0) return baseC;\n" +
-        "  int best = bestHit.x; int minimumLod = bestHit.y >> 8; float promoteAlpha = float(bestHit.y & 255) / 255.0;\n" +
+        "  int best = bestHit.x; float promoteAlpha = float(bestHit.y & 255) / 255.0;\n" +
         "  vec2 mn = bestBb.xy; vec2 mx = bestBb.zw;\n" +
         "  vec2 sp = mx - mn;\n" +
         "  vec2 uv = vec2((wxy.x - mn.x) / sp.x, (mx.y - wxy.y) / sp.y);\n" +
@@ -421,10 +437,14 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         // slot → (tablica, warstwa): trzy równe tablice po uDet05ArrLayers warstw (3×64 = 192 cele).
         // Trzecia istnieje, bo JEDNA tekstura nie może przekroczyć 4 GiB (32-bitowe pole rozmiaru —
         // to był sufit „białych dziur" z 07-20), a 192 cele to 8 GiB; unit 7 był jedynym wolnym.
-        "  int ai = best / uDet05ArrLayers;\n" +
-        "  float lz = float(best - (ai * uDet05ArrLayers));\n" +
+        // Page tail mode: slots from 1024 are tail-only layers in array C, whose level 0 is mip 2 of the cell.
+        "  bool tailSlot = best >= 1024;\n" +
+        "  int ai = tailSlot ? 2 : best / uDet05ArrLayers;\n" +
+        "  float lz = tailSlot ? float(best - 1024) : float(best - (ai * uDet05ArrLayers));\n" +
+        "  float lodShift = tailSlot ? 2.0 : 0.0;\n" +
         "  vec2 gx = vec2(wdx.x / sp.x, -wdx.y / sp.y);\n" +
         "  vec2 gy = vec2(wdy.x / sp.x, -wdy.y / sp.y);\n" +
+        "  int minimumLod = readyLod(bestHit, uv, ts, gx, gy);\n" +
         "  float implicitLod = max(0.0, log2(max(length(gx * ts), length(gy * ts))));\n" +
         "  float sampleLod = max(float(minimumLod), implicitLod);\n" +
         "  vec4 dcs = minimumLod == 0\n" +
@@ -433,7 +453,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         "                  : textureGrad(uOrthoDet05ArrC, vec3(uv, lz), gx, gy)))\n" +
         "    : (ai == 0 ? textureLod(uOrthoDet05Arr, vec3(uv, lz), sampleLod)\n" +
         "       : (ai == 1 ? textureLod(uOrthoDet05ArrB, vec3(uv, lz), sampleLod)\n" +
-        "                  : textureLod(uOrthoDet05ArrC, vec3(uv, lz), sampleLod)));\n" +
+        "                  : textureLod(uOrthoDet05ArrC, vec3(uv, lz), sampleLod - lodShift)));\n" +
         "  vec3 dc = unpremulPunch(dcs);\n" + // czerń przezroczystych texeli NIE może rozcieńczać koloru przy granicy pokrycia
         "  vec2 fp = (abs(gx) + abs(gy)) * ts;\n" + // fwidth z gradów świata (fwidth(uv) na linii przełączenia cel = śmieci)
 
@@ -445,7 +465,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         "    float toneLod = max(float(minimumLod), max(0.0, log2(max(ts.x / (mx.x - mn.x), ts.y / (mx.y - mn.y)))) + 3.0);\n" + // ~8 m/texel: mikrocienie skał to nie szew ekspozycji (kontrast! 07-24)
         "    vec4 tRaw = ai == 0 ? textureLod(uOrthoDet05Arr, vec3(uv, lz), toneLod)\n" +
         "              : (ai == 1 ? textureLod(uOrthoDet05ArrB, vec3(uv, lz), toneLod)\n" +
-        "                         : textureLod(uOrthoDet05ArrC, vec3(uv, lz), toneLod));\n" +
+        "                         : textureLod(uOrthoDet05ArrC, vec3(uv, lz), toneLod - lodShift));\n" +
         "    float toneA = tRaw.a; vec3 dRaw = unpremulPunch(tRaw);\n" + // ton z POKRYTYCH texeli, nie z czerni brzegu
         "    vec3 delta = deblueShadow(dRaw) - deblueShadow(baseC);\n" +   // (2) both de-blued → delta = pure exposure seam (never re-adds blue)
         "    float mism = smoothstep(0.16, 0.35, max(abs(delta.r), max(abs(delta.g), abs(delta.b)))) * float(uToneHarm) * smoothstep(0.02, 0.12, toneA);\n" + // próg w górę: kontrast był wypłukiwany (luma std 39.5→24.7, zmierzone 07-24); uToneHarm=0 → diagnostyczne wyłączenie SAMEJ harmonizacji (de-blue zostaje)
@@ -517,11 +537,13 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         "  vec2 uv = vec2((wxy.x - bb.x) / sp.x, (bb.w - wxy.y) / sp.y);\n" +
         "  vec2 gx = vec2(wdx.x / sp.x, -wdx.y / sp.y);\n" +
         "  vec2 gy = vec2(wdy.x / sp.x, -wdy.y / sp.y);\n" +
-        "  vec4 dcs = textureGrad(uOrthoDet25Arr, vec3(uv, float(best)), gx, gy);\n" + // DXT1a: a=0 = brak pokrycia
+        "  vec2 ts = vec2(textureSize(uOrthoDet25Arr, 0).xy);\n" +
+        "  int minLod = readyLod(bestHit, uv, ts, gx, gy);\n" +
+        "  vec4 dcs = minLod == 0 ? textureGrad(uOrthoDet25Arr, vec3(uv, float(best)), gx, gy)\n" +
+        "    : textureLod(uOrthoDet25Arr, vec3(uv, float(best)), max(float(minLod), log2(max(length(gx * ts), length(gy * ts)))));\n" +
         "  vec3 dc = unpremulPunch(dcs);\n" + // czerń przezroczystych texeli NIE może rozcieńczać koloru przy granicy pokrycia
         "  if (uOrthoDetailColorMode == 1) {\n" + // dwustopniowy law (wzorzec applyOrthoDet05Array, KONTRAKT-ORTO §1)
         "    dc = deblueShadow(dc);\n" +                                   // (1) HARD RULE: absolute blue-cast removal
-        "    vec2 ts = vec2(textureSize(uOrthoDet25Arr, 0).xy);\n" +
         "    float toneLod = max(0.0, log2(max(ts.x / (bb.z - bb.x), ts.y / (bb.w - bb.y)))) + 3.0;\n" + // ~8 m/texel — patrz det05Array
         "    vec4 tRaw = textureLod(uOrthoDet25Arr, vec3(uv, float(best)), toneLod);\n" +
         "    float toneA = tRaw.a; vec3 dRaw = unpremulPunch(tRaw);\n" + // ton z POKRYTYCH texeli, nie z czerni brzegu
@@ -897,14 +919,15 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         "  lightSum *= mix(1.0, vColor.a, uAoStrength);\n" +
         "  vec3 base;\n" +
         "  if (uUseOrtho == 1) {\n" +
-        "    vec3 c = texture(uOrtho, vTex).rgb;\n" +
+        "    vec2 baseUv = vTex * uOrthoUvScale;\n" +
+        "    vec3 c = texture(uOrtho, baseUv).rgb;\n" +
         // MAGNIFICATION smoothing: when one ortho texel spans more than a screen pixel (close camera), swap
         // the bilinear fetch for bicubic so texels stop reading as hard squares. Minified ground (footprint
         // >= 1 texel) keeps the plain fetch — mips + anisotropy already handle it, and bicubic of mip 0
         // would shimmer there. The unconditional fetch above keeps implicit derivatives defined.
         "    vec2 otsF = vec2(textureSize(uOrtho, 0));\n" +
-        "    vec2 ofp = fwidth(vTex) * otsF;\n" +
-        "    if (max(ofp.x, ofp.y) < 1.0) { c = texBicubic(uOrtho, vTex, otsF).rgb; }\n" + // baza jest kryjąca — bez un-premultiply
+        "    vec2 ofp = fwidth(baseUv) * otsF;\n" +
+        "    if (max(ofp.x, ofp.y) < 1.0) { c = texBicubic(uOrtho, baseUv, otsF).rgb; }\n" + // the base is opaque: no un-premultiply
         "    if (uSharpen > 0.0) {\n" +
         // 4-tap unsharp mask: crisp up edges that mip/aniso minification softens. Clamped to [0,1].
         // Texel size comes from THIS cell's textureSize (otsF), NOT a global uniform: with per-cell
@@ -912,10 +935,10 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         // texel value sharpened some cells and no-opped others — a visible contrast/colour step exactly on
         // the cell seam ("szycie kafli — inna kolorystyka").
         "      vec2 oTexel = 1.0 / otsF;\n" +
-        "      vec3 blur = (texture(uOrtho, vTex + vec2(oTexel.x, 0.0)).rgb\n" +
-        "                 + texture(uOrtho, vTex - vec2(oTexel.x, 0.0)).rgb\n" +
-        "                 + texture(uOrtho, vTex + vec2(0.0, oTexel.y)).rgb\n" +
-        "                 + texture(uOrtho, vTex - vec2(0.0, oTexel.y)).rgb) * 0.25;\n" +
+        "      vec3 blur = (texture(uOrtho, baseUv + vec2(oTexel.x, 0.0)).rgb\n" +
+        "                 + texture(uOrtho, baseUv - vec2(oTexel.x, 0.0)).rgb\n" +
+        "                 + texture(uOrtho, baseUv + vec2(0.0, oTexel.y)).rgb\n" +
+        "                 + texture(uOrtho, baseUv - vec2(0.0, oTexel.y)).rgb) * 0.25;\n" +
         "      c = clamp(c + (uSharpen * (c - blur)), 0.0, 1.0);\n" +
         "    }\n" +
         // Hi-res detail overlay ON TOP of the base ortho colour (before coverage/biome/rock so everything
@@ -2397,7 +2420,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     private int orthoSamplerLocation = -1;
     private int useOrthoLocation = -1;
     private int orthoGlobalFadeLocation = -1;
-    private int orthoTexelLocation = -1;
+    private int orthoUvScaleLocation = -1;
     private int sharpenLocation = -1;
     private int debugUvLocation = -1;
     private int debugTerrainViewLocation = -1;
@@ -2556,47 +2579,11 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     public string? Det05OpkDir { get; set; }
 
     private MapaTur.Application.Terrain.OrthoPackIndex? det25OpkIndex;
-    private bool det25OpkProbed;
     private MapaTur.Application.Terrain.OrthoPackIndex? det05OpkIndex;
-    private bool det05OpkProbed;
 
-    private bool Det05OpkReady()
-    {
-        if (!det05OpkProbed)
-        {
-            det05OpkProbed = true;
-            if (!string.IsNullOrEmpty(Det05OpkDir))
-            {
-                det05OpkIndex = MapaTur.Application.Terrain.OrthoPackIndex.Load(
-                    System.IO.Path.Combine(Det05OpkDir, "index.bin"));
-                Log.Information("[Det05] .opk page streaming {State} ({Dir}: {Cells} grup)",
-                    det05OpkIndex is null ? "OFF — index.bin nieczytelny/brak, fallback do niższego LOD" : "ON",
-                    Det05OpkDir, det05OpkIndex?.Cells.Count ?? 0);
-            }
-        }
+    private bool Det05OpkReady() => det05OpkIndex is not null && det05Bc1On;
 
-        return det05OpkIndex is not null && det05Bc1On;
-    }
-
-    // Krok 6: strony .opk są jedyną produkcyjną ścieżką det25, gdy indeks jest czytelny i GPU ma s3tc
-    // (BC1 chain idzie przez CompressedTexSubImage; brak s3tc → RGBA compose jak dotąd).
-    private bool Det25OpkReady()
-    {
-        if (!det25OpkProbed)
-        {
-            det25OpkProbed = true;
-            if (!string.IsNullOrEmpty(Det25OpkDir))
-            {
-                det25OpkIndex = MapaTur.Application.Terrain.OrthoPackIndex.Load(
-                    System.IO.Path.Combine(Det25OpkDir, "index.bin"));
-                Log.Information("[Det25] .opk page streaming {State} ({Dir}: {Cells} grup)",
-                    det25OpkIndex is null ? "OFF — index.bin nieczytelny/brak, fallback do det1m/bazy" : "ON",
-                    Det25OpkDir, det25OpkIndex?.Cells.Count ?? 0);
-            }
-        }
-
-        return det25OpkIndex is not null && det05Bc1On;
-    }
+    private bool Det25OpkReady() => det25OpkIndex is not null && det05Bc1On;
 
     // Coverage-gate z index.bin (handoff pkt 8): cela, której okno nie zawiera ŻADNEGO kafla pokrycia,
     // jest pusta z definicji — zero I/O, zero prób dekodu (przedtem: 1088 misses nad SK).
@@ -2615,7 +2602,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     /// bramka „scena dobudowana" dla startu demo F9/benchu (start w trakcie dociągania ścierwi film
     /// i zakłamuje pomiar zarywania).</summary>
     public bool DetailStreamingIdle =>
-        det25ReadInFlight == 0 && det05ReadInFlight == 0
+        pageJobs.Count == 0 && det25ReadInFlight == 0 && det05ReadInFlight == 0
         && det25UploadQueue.Count == 0 && det05UploadQueue.Count == 0;
 
     /// <summary>Postęp cachowania detalu: ile cel jest już rezydentnych z tylu ŻĄDANYCH, per warstwa
@@ -2630,7 +2617,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             int r05 = 0;
             foreach (DetailCellGpu c in det05Cells.Values)
             {
-                if (c.LayerReady)
+                if (c.LayerReady && (c.Pages is null || ((c.FullLoadFinished || c.PagesSettledTick == det25FrameTick) && c.DesiredTick == det25FrameTick)))
                 {
                     r05++;
                 }
@@ -2639,7 +2626,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             int r25 = 0;
             foreach (DetailCellGpu c in det25Cells.Values)
             {
-                if (c.LayerReady)
+                if (c.LayerReady && (c.Pages is null || ((c.FullLoadFinished || c.PagesSettledTick == det25FrameTick) && c.DesiredTick == det25FrameTick)))
                 {
                     r25++;
                 }
@@ -2689,12 +2676,15 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     private uint det05ArrayTextureB;            // slice B; 0 when the cap fits slice A
     private uint det05ArrayTextureC;            // slice C (unit 7); 0 gdy cap mieści się w A+B
     private readonly Stack<int> det05FreeLayers = new();
+    private readonly Stack<int> det05FullFreeLayers = new();
+    private bool det05TailMode;                 // page mode: tails of all cells in array C, full chains for N cells in A
     private long det05ArrayUniformsTick = -1;   // per-frame guard for the AABB uniform upload
 
     /// <summary>One streamed det25 detail cell on the GPU. <see cref="Texture"/> is 0 (never sampled by the draw
     /// path) until the strip-upload completes and promotes the staging texture — mirrors the base-ortho tile.</summary>
     private sealed class DetailCellGpu
     {
+        public OrthoPageState? Pages;
         public required int Key { get; init; }
         public required int Ci { get; init; }
         public required int Cj { get; init; }
@@ -2703,6 +2693,12 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         public uint Texture;                 // promoted, drawable; 0 until fully uploaded
         public uint StagingTexture;          // allocated empty, filled row-by-row; 0 = no upload in progress
         public int Layer = -1;               // det05 ARRAY path: assigned array layer (-1 = none)
+        public int FullLayer = -1;           // det05 tail mode: full-resolution layer in array A (-1 = tail only)
+        public bool FullTailReady;           // det05 tail mode: mips 2+ copied into FullLayer, safe to sample it
+        public bool FullTailRequested;       // det05 tail mode: a tail read for FullLayer is in flight
+        public int Generation;               // det05 tail mode: bumped when FullLayer is taken; stale region jobs drop
+        public long FullWantedTick;          // det05 tail mode: last frame a mip 0/1 region was within reach
+        public long PagesSettledTick;        // page mode: last frame no eligible tail/region work within reach was left
         public bool LayerReady;              // det05 ARRAY path: layer fully uploaded — safe to reference in the AABB list
         public byte MinimumLod;               // 2 after tail-first promote, 0 after the 5/10 cm pages arrive
         public bool FullLoadFinished;         // full read succeeded or failed; prevents retry loops after tail-ready
@@ -3040,6 +3036,11 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     // kept so textures survive a GL context loss. Uploaded lazily on the GL thread.
     private sealed class OrthoTile
     {
+        public byte[]? Packed;
+        public int PackedLevel;
+        public int PackedOffset;
+        public Vector2 UvScale = Vector2.One;
+        public long StorageBytes => Packed?.LongLength ?? OrthoVramBudget.CellResidentBytes(Width, Height);
         public required byte[] Rgba; // bytes at the CURRENTLY uploaded (or about-to-be-uploaded) resolution
         public int Width;
         public int Height;
@@ -3102,8 +3103,9 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     // + det1m 0,58 = ~11,7 GiB. Stary clamp dawał 9,6 GiB i CICHO dusił cap — user miał 16 GB VRAM stojące
     // odłogiem i pół jeziora w 5 cm. Ta stała ma historię cichych zmian (07-20 flat 9 GB → 07-23 60% VRAM
     // → dziś); każda kolejna wymaga pytania.
+    private static readonly long DedicatedBytes = OperatingSystem.IsWindows() ? QueryDedicatedVramBytes() : 0;
     private static readonly long OrthoVramBudgetBytes = OperatingSystem.IsWindows()
-        ? Math.Clamp((long)(QueryDedicatedVramBytes() * 0.78), 4L << 30, 14L << 30)
+        ? OrthoStreamPolicy.BudgetBytes(DedicatedBytes)
         : 3L * 1024 * 1024 * 1024;
 
     // Dedicated VRAM from the display-class registry (HardwareInformation.qwMemorySize — the only reliable
@@ -3133,7 +3135,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             }
 
             Log.Information("[VRAM] dedicated {GB:F1} GB → ortho budget {BGB:F1} GB",
-                best / (1024.0 * 1024 * 1024), Math.Clamp((long)(best * 0.60), 4L << 30, 12L << 30) / (1024.0 * 1024 * 1024));
+                best / (1024.0 * 1024 * 1024), OrthoStreamPolicy.BudgetBytes(best) / (1024.0 * 1024 * 1024));
             return best;
         }
         catch (Exception ex)
@@ -3767,6 +3769,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         // GL handles from the previous set are deleted on the next EnsureOrthoTextures (no context here).
         pendingOrthoRelease.AddRange(orthoTiles);
         orthoTiles.Clear();
+        orthoUploadQueue.Clear();
         foreach (var (rgba, w, h) in textures)
         {
             if (rgba is not null && w > 0 && h > 0)
@@ -3911,8 +3914,12 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     /// <summary>Enables per-draw det25 streaming from prebaked `.opk` packages.</summary>
     public void SetOrthoDetailStreaming(
         MapaTur.Application.Terrain.OrthoDetailGrid grid,
-        MapaTur.Application.Terrain.OrthoDetailResidencyPolicy policy)
+        MapaTur.Application.Terrain.OrthoDetailResidencyPolicy policy,
+        OrthoPackIndex? coarse, OrthoPackIndex? oneMetre, long baseReservation)
     {
+        det25OpkIndex = coarse;
+        oneMetreIndex = oneMetre;
+        plannedBaseBytes = baseReservation;
         det25Grid = grid;
         det25Policy = policy;
 
@@ -3968,7 +3975,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         if (index is not null)
         {
             det05OpkIndex = index;
-            det05OpkProbed = true;
+            limitedPlanner = null;
         }
 
         // BC1 chain (jedyna produkcyjna ścieżka det05-stream — desktop ANGLE zawsze ma s3tc): cela 8192²
@@ -3981,7 +3988,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             new MapaTur.Application.Terrain.OrthoDetailResidencyPolicy(grid, Det05RingRadiusMeters, Det25FastMotionSpeedMps, prefetchLeadMeters: 120),
             det05CellBytes, Det05HardCapCells, coverage);
         var coarse = new MapaTur.Application.Terrain.DetailLevelSpec(
-            det25Grid, det25Policy, det25CellBytes, Det25HardCapCells, Coverage: null);
+            det25Grid, det25Policy, det25CellBytes, Det25HardCapCells, Coverage: (x, y) => !usePages || Det25WindowCovered(x, y));
         twoLevelPolicy = new MapaTur.Application.Terrain.TwoLevelDetailResidencyPolicy(
             fine, coarse, OrthoVramBudgetBytes, Det05CoarseBackingCells);
         det05StreamOn = true;
@@ -4295,6 +4302,15 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             cell.Layer = -1;
         }
 
+        if (cell.FullLayer >= 0)
+        {
+            det05FullFreeLayers.Push(cell.FullLayer);
+            cell.FullLayer = -1;
+        }
+
+        cell.FullTailReady = cell.FullTailRequested = false;
+        cell.Generation++;
+
         cell.LayerReady = false;
         if (composeAlive)
         {
@@ -4327,8 +4343,14 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
 
         ProbeS3tc(gl); // decide BC1 vs RGBA once, BEFORE the storage is allocated (format is immutable)
         int px = det05Grid.CellPx;
-        int wanted = Math.Max(1, Det05HardCapCells);
-        int perArray = det05Bc1On ? Det05ArraySliceLayers : 8; // RGBA: 8×357 MB ≈ 2,86 GB — tuż pod sufitem/resource
+        if (usePages && det05Bc1On && Det05TailsEnabled && TryAllocateDet05TailMode(gl, px))
+        {
+            return;
+        }
+
+        int wanted = Math.Max(1, fineCapacity);
+        int arrays = (wanted + Det05ArraySliceLayers - 1) / Det05ArraySliceLayers;
+        int perArray = det05Bc1On ? wanted / arrays : 8;
         int layersA = Math.Min(wanted, perArray);
         int layersB = Math.Min(Math.Max(0, wanted - layersA), perArray);
         int layersC = Math.Min(Math.Max(0, wanted - layersA - layersB), perArray);
@@ -4364,6 +4386,9 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
 
         det05LayersA = layersA; // warstw NA TABLICĘ → uniform uDet05ArrLayers (bind raz na klatkę)
         det05FreeLayers.Clear();
+        det05FullFreeLayers.Clear();
+        det05TailMode = false;
+        if (usePages) { fineCapacity = allocated; }
         for (int i = allocated - 1; i >= 0; i--)
         {
             det05FreeLayers.Push(i);
@@ -4473,7 +4498,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             }
 
             byte alpha = (byte)Math.Round(Math.Clamp((nowMs - cell.PromoteMs) / 300.0, 0.0, 1.0) * 255.0);
-            resident[ready++] = new(cell.Ci, cell.Cj, cell.Layer, alpha, cell.MinimumLod);
+            resident[ready++] = new(cell.Ci, cell.Cj, cell.Layer, alpha, cell.MinimumLod, cell.Pages?.Ready ?? 0);
         }
 
         if (ready > 0)
@@ -4510,7 +4535,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         det25ArrayTexture = GlTrack.GenTexture(gl);
         gl.BindTexture(TextureTarget.Texture2DArray, det25ArrayTexture);
         gl.TexStorage3D(TextureTarget.Texture2DArray, 13,
-            (SizedInternalFormat)GlCompressedRgbS3tcDxt1, 4096, 4096, Det25ArrLayers);
+            (SizedInternalFormat)GlCompressedRgbS3tcDxt1, 4096, 4096, (uint)coarseCapacity);
         GLEnum err = gl.GetError();
         if (err != GLEnum.NoError)
         {
@@ -4526,13 +4551,13 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         gl.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
         gl.BindTexture(TextureTarget.Texture2DArray, 0);
         det25ArrFreeLayers.Clear();
-        for (int i = Det25ArrLayers - 1; i >= 0; i--)
+        for (int i = coarseCapacity - 1; i >= 0; i--)
         {
             det25ArrFreeLayers.Push(i);
         }
 
         Log.Information("[Det25Arr] array {L}×4096² BC1+mipy = {MB} MB VRAM — per-fragment wybór celi",
-            Det25ArrLayers, (long)Det25ArrLayers * MapaTur.Application.Terrain.Bc1MipChain.ByteSize(4096) / (1024 * 1024));
+            coarseCapacity, (long)coarseCapacity * MapaTur.Application.Terrain.Bc1MipChain.ByteSize(4096) / (1024 * 1024));
     }
 
     // ── det1m RESIDENT TIER (krok 3, ARCHITEKTURA-STREAMING §3 + ANEKS A) ────────────────────────────
@@ -4571,9 +4596,8 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
     private static readonly double Det25TileDlon = Det25Lattice.Dlon;
     private static readonly double Det25TileDlat = Det25Lattice.Dlat;
 
-    private static Det1mLoad? LoadDet1mPacks(string dir)
+    private static Det1mLoad? LoadDet1mPacks(string dir, OrthoPackIndex? idx)
     {
-        OrthoPackIndex? idx = OrthoPackIndex.Load(System.IO.Path.Combine(dir, "index.bin"));
         if (idx is null || idx.Cells.Count == 0)
         {
             Log.Warning("[Det1m] brak/uszkodzony index.bin w {Dir} — warstwa wyłączona (fallback: baza)", dir);
@@ -4649,7 +4673,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         {
             det1mKicked = true;
             string dir = Det1mPackDir;
-            det1mLoadTask = Task.Run(() => LoadDet1mPacks(dir));
+            det1mLoadTask = Task.Run(() => LoadDet1mPacks(dir, oneMetreIndex));
         }
 
         if (det1mLoaded is null && det1mLoadTask is { IsCompleted: true } t)
@@ -4747,20 +4771,22 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         }
 
         // Budżetowany upload: jeden slice na klatkę (chain ~10,7 MB: level0 jednym chunkiem PBO, mipy drugim).
-        if (det1mLoaded is not null && det1mArrayTexture != 0 && det1mUploadCursor < det1mLoaded.Slices.Count)
+        if (det1mLoaded is not null && det1mArrayTexture != 0 && det1mUploadCursor < det1mLoaded.Slices.Count
+            && (!usePages || !frameUploads.Exhausted))
         {
             EnsureUploadPbos(gl, (nuint)OrthoUploadBytesPerChunk);
             (int _, int _, byte[] chain, _) = det1mLoaded.Slices[det1mUploadCursor];
             gl.BindTexture(TextureTarget.Texture2DArray, det1mArrayTexture);
+            bool staged = usePages && StageChunkInPbo(gl, chain, 0, chain.Length, UpDet1m);
             int off = 0;
             for (int lv = 0, px = 4096; px >= 1; lv++, px >>= 1)
             {
                 int bytes = MapaTur.Application.Terrain.Bc1Encoder.EncodedSize(px, px);
-                if (StageChunkInPbo(gl, chain, off, bytes, UpDet1m))
+                if (staged || (!usePages && StageChunkInPbo(gl, chain, off, bytes, UpDet1m)))
                 {
                     gl.CompressedTexSubImage3D(TextureTarget.Texture2DArray, lv, 0, 0, det1mUploadCursor,
-                        (uint)px, (uint)px, 1, (InternalFormat)GlCompressedRgbS3tcDxt1, (uint)bytes, (void*)0);
-                    gl.BindBuffer(BufferTargetARB.PixelUnpackBuffer, 0);
+                        (uint)px, (uint)px, 1, (InternalFormat)GlCompressedRgbS3tcDxt1, (uint)bytes, staged ? (void*)off : null);
+                    if (!staged) { gl.BindBuffer(BufferTargetARB.PixelUnpackBuffer, 0); }
                 }
                 else
                 {
@@ -4774,6 +4800,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
                 off += bytes;
             }
 
+            if (staged) { gl.BindBuffer(BufferTargetARB.PixelUnpackBuffer, 0); }
             gl.BindTexture(TextureTarget.Texture2DArray, 0);
             det1mUploadCursor++;
             if (det1mUploadCursor == det1mLoaded.Slices.Count)
@@ -5250,7 +5277,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             }
 
             byte alpha = (byte)Math.Round(Math.Clamp((nowMs - cell.PromoteMs) / 300.0, 0.0, 1.0) * 255.0);
-            resident[ready++] = new(cell.Ci, cell.Cj, cell.Layer, alpha, cell.MinimumLod);
+            resident[ready++] = Det05Slot(cell, alpha);
         }
 
         if (ready > 0)
@@ -5311,8 +5338,18 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         }
 
         det25FrameTick++;
+        if (pageModeChange)
+        {
+            ResetDetailSlots(gl, false);
+            usePages = !usePages;
+            pageModeChange = false;
+            Log.Information("[OrthoPages] A/B enabled={Enabled}", usePages);
+        }
+
         ProbeS3tc(gl);
+        long pumpStart = System.Diagnostics.Stopwatch.GetTimestamp();
         PumpDet1m(gl); // rezydentny tier 1 m: kick ładowania, alokacja po limitach GPU, budżetowany upload
+        frameUploads.Charge(System.Diagnostics.Stopwatch.GetElapsedTime(pumpStart).TotalMilliseconds);
         if (!det05Bc1On || !Det25OpkReady())
         {
             return;
@@ -5375,7 +5412,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         long baseBytes = 0;
         foreach (OrthoTile t in orthoTiles)
         {
-            baseBytes += OrthoVramBudget.CellResidentBytes(t.Width, t.Height);
+            baseBytes += t.StorageBytes;
         }
 
         // The static 5 cm Morskie-Oko mosaic (unit 11) lives in the SAME 3 GB budget — count it so the det25 ring
@@ -5388,6 +5425,18 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         // BC1 (jedyna produkcyjna ścieżka desktop) kosztuje ChainSize ≈ 1/8 RGBA — near-cap liczony ze
         // STAREJ arytmetyki RGBA dusił zasięg detalu przy pustym VRAM („zasięg 5 cm śmiesznie mały").
         long cellBytes = MapaTur.Application.Terrain.Bc1MipChain.ByteSize(det25Grid.CellPx);
+        if (usePages)
+        {
+            long available = DetailAllowance(baseBytes);
+            PlanArrayStorage(available);
+            baseBytes = Math.Max(0, OrthoVramBudgetBytes - available);
+            // Fast motion suspends prefetch in the old policy. Keep the existing eye-centred
+            // ring here so a teleport cannot evict everything while the new pages are pending.
+            if (velE * velE + velN * velN > Det25FastMotionSpeedMps * Det25FastMotionSpeedMps)
+            {
+                velE = velN = 0;
+            }
+        }
         IReadOnlyList<int> desired;
         IReadOnlyList<int> fineDesired = Array.Empty<int>();
         int nearCap;
@@ -5409,7 +5458,8 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
                 if (c.Texture != 0 || c.LayerReady) { residentCoarse.Add(c.Key); }
             }
 
-            MapaTur.Application.Terrain.TwoLevelDesired plan = twoLevelPolicy.Plan(
+            var planner = usePages ? PagePlanner(twoLevelPolicy) : twoLevelPolicy;
+            MapaTur.Application.Terrain.TwoLevelDesired plan = planner.Plan(
                 eye, velE, velN, baseBytes, residentFine, residentCoarse);
             fineDesired = plan.FineCells;
             desired = plan.CoarseCells;
@@ -5419,6 +5469,12 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         {
             nearCap = OrthoVramBudget.SharedDetailNearCap(baseBytes, cellBytes, OrthoVramBudgetBytes, Det25HardCapCells);
             desired = det25Policy.DesiredCells(eye, velE, velN, nearCap);
+        }
+
+        if (usePages)
+        {
+            StreamPages(gl, fineDesired, desired, cameraPosition);
+            return;
         }
 
         det25LastDesired = desired.Count;
@@ -6066,6 +6122,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             Log.Information("[GL3D] context lost (program {Program} no longer valid) — rebuilding GPU objects", program);
             tileBuffers.Clear();
             lastTiles = null;
+            ResetDetailSlots(gl, true);
             // P0 pooling: uchwyty jednostek umarły z kontekstem — zapomnij bez DeleteBuffer (Reset, nie Drain).
             tilePool.Reset();
             linePool.Reset();
@@ -6134,7 +6191,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             orthoSamplerLocation = -1;
             useOrthoLocation = -1;
             orthoGlobalFadeLocation = -1;
-            orthoTexelLocation = -1;
+            orthoUvScaleLocation = -1;
             sharpenLocation = -1;
             debugUvLocation = -1;
             debugTerrainViewLocation = -1;
@@ -6337,6 +6394,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             {
                 t.Texture = 0;
                 t.StagingTexture = 0; // half-filled staging died with the context too
+                t.PackedLevel = t.PackedOffset = 0;
                 t.UploadedRows = 0;
             }
             if (orthoTiles.Count > 0)
@@ -6465,12 +6523,17 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             // SyncTiles now only evicts gone tiles + QUEUES new ones; the upload itself is spread over frames below.
             var swSync = System.Diagnostics.Stopwatch.StartNew();
             SyncTiles(gl, tiles);
+            geometryBytes = 0;
+            foreach (var mesh in tiles) { geometryBytes += mesh.EstimatedGpuBytes; }
             lastTiles = tiles;
             dbgSwapSyncMs = swSync.Elapsed.TotalMilliseconds;
         }
 
         double dbgDrainStart = dbgTileSwapFrame ? dbgSwapWatch.Elapsed.TotalMilliseconds : 0;
-        DrainTileUploads(gl); // upload a few queued tiles per frame so a reload never freezes one frame
+        frameUploads.Reset();
+        long meshStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        DrainTileUploads(gl);
+        frameUploads.Charge(System.Diagnostics.Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds);
         if (dbgTileSwapFrame)
         {
             dbgSwapDrainMs = dbgSwapWatch.Elapsed.TotalMilliseconds - dbgDrainStart;
@@ -6899,6 +6962,9 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         // Morskie-Oko showcase) stays the static per-frame mosaic on unit 11 above; det25 replaces the static
         // unit-10 mosaic with N streamed cells. use25 was gated OFF above (no static det25), so the reflection
         // pre-pass shows base+det05 only; the main terrain pass turns det25 on per tile below.
+        lastTerrainMvp = mvp;
+        lastTerrainMvpValid = true;
+        focalPixels = vpHeight / (2f * MathF.Tan(camera.FieldOfViewYRadians * 0.5f));
         StreamOrthoDetail(gl, tiles, camera.Position, camera.Target);
 
         // Per-pixel lighting: the Atmosphere instance, when provided, overrides the per-tile baked
@@ -7170,7 +7236,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
                         gl.BindTexture(TextureTarget.Texture2D, ot.Texture);
                         reflBound = ot.Texture;
                     }
-                    gl.Uniform2(orthoTexelLocation, ot.Width > 0 ? 1f / ot.Width : 0f, ot.Height > 0 ? 1f / ot.Height : 0f);
+                    gl.Uniform2(orthoUvScaleLocation, ot.UvScale.X, ot.UvScale.Y);
                     gl.Uniform1(sharpenLocation, OrthoSharpenStrength);
                     gl.Uniform1(useOrthoLocation, 1);
                     gl.Uniform1(orthoGlobalFadeLocation, OrthoGlobalFade);
@@ -7373,7 +7439,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
                     gl.BindTexture(TextureTarget.Texture2D, ot.Texture);
                     boundTexture = ot.Texture;
                 }
-                gl.Uniform2(orthoTexelLocation, ot.Width > 0 ? 1f / ot.Width : 0f, ot.Height > 0 ? 1f / ot.Height : 0f);
+                gl.Uniform2(orthoUvScaleLocation, ot.UvScale.X, ot.UvScale.Y);
                 gl.Uniform1(sharpenLocation, OrthoSharpenStrength);
                 gl.Uniform1(useOrthoLocation, 1);
                 gl.Uniform1(orthoGlobalFadeLocation, OrthoGlobalFade);
@@ -9172,6 +9238,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             }
 
             OrthoTile t = orthoTiles[idx];
+            if (t.Packed is not null) { continue; } // all mips resident, GPU selects the footprint
 
             // Harvest a finished off-thread far-tier compute into the cell's persistent cache. A faulted
             // task is dropped (the scheduler will simply request the compute again next frame).
@@ -9275,7 +9342,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             tile.StagingTexture = 0;
         }
 
-        tile.UploadedRows = 0;
+        tile.UploadedRows = tile.PackedLevel = tile.PackedOffset = 0;
     }
 
     // P0 pooling (podsystem "staging"): tekstury bazy orto przez pulę po dokładnym (W,H) + immutable
@@ -9340,7 +9407,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
 
     private void DrainOrthoUploads(GL g)
     {
-        if (orthoUploadQueue.Count == 0)
+        if (orthoUploadQueue.Count == 0 || (usePages && frameUploads.Exhausted))
         {
             return;
         }
@@ -9357,7 +9424,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         g.GetFloat(maxAnisotropyPName, maxAniso);
         float aniso = maxAniso[0] < 1f ? 1f : maxAniso[0];
 
-        long start = frameClock.ElapsedMilliseconds;
+        double start = frameClock.Elapsed.TotalMilliseconds;
         while (orthoUploadQueue.Count > 0)
         {
             int idx = orthoUploadQueue[0];
@@ -9382,62 +9449,69 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
                 continue;
             }
 
-            if (tile.StagingTexture == 0)
+            if (tile.Packed is not null)
             {
-                // Allocate the full-size texture EMPTY (no bulk transfer) — the strips fill it below.
-                // P0: przez pulę/immutable (AcquireOrthoTexture binduje) — patrz komentarz przy metodzie.
-                tile.StagingTexture = AcquireOrthoTexture(g, tile.Width, tile.Height);
-                tile.UploadedRows = 0;
+                if (!UploadBaseStrips(g, tile, start)) { break; }
             }
             else
             {
-                g.BindTexture(TextureTarget.Texture2D, tile.StagingTexture);
-            }
-
-            int rowBytes = tile.Width * 4;
-            int rowsPerChunk = Math.Max(1, OrthoUploadBytesPerChunk / Math.Max(1, rowBytes));
-            while (tile.UploadedRows < tile.Height)
-            {
-                int rows = Math.Min(rowsPerChunk, tile.Height - tile.UploadedRows);
-                int stripBytes = rows * rowBytes;
-                // P0 B3 (08-06): paski bazy orto przez fence'owany ring PBO zamiast pamięci klienta —
-                // każdy kliencki TexSubImage2D to wewnętrzny staging ANGLE per wywołanie (kandydat osadu
-                // po falsyfikacji churnu buforów w B2). Fallback = dotychczasowa ścieżka.
-                // Gate "pbo" na routing — MAPATUR_GL_POOL=0 musi wracać do ścieżki sprzed B3.
-                if (GlPoolOn("pbo") && StageChunkInPbo(g, tile.Rgba, (long)tile.UploadedRows * rowBytes, stripBytes, UpOrtho))
+                if (tile.StagingTexture == 0)
                 {
-                    g.TexSubImage2D(
-                        TextureTarget.Texture2D, 0, 0, tile.UploadedRows,
-                        (uint)tile.Width, (uint)rows,
-                        PixelFormat.Rgba, PixelType.UnsignedByte, null);
-                    g.BindBuffer(BufferTargetARB.PixelUnpackBuffer, 0);
+                    // Allocate the full-size texture EMPTY (no bulk transfer) — the strips fill it below.
+                    // P0: przez pulę/immutable (AcquireOrthoTexture binduje) — patrz komentarz przy metodzie.
+                    tile.StagingTexture = AcquireOrthoTexture(g, tile.Width, tile.Height);
+                    tile.UploadedRows = 0;
                 }
                 else
                 {
-                    fixed (byte* p = &tile.Rgba[(long)tile.UploadedRows * rowBytes])
+                    g.BindTexture(TextureTarget.Texture2D, tile.StagingTexture);
+                }
+
+                int rowBytes = tile.Width * 4;
+                int rowsPerChunk = Math.Max(1, OrthoUploadBytesPerChunk / Math.Max(1, rowBytes));
+                while (tile.UploadedRows < tile.Height)
+                {
+                    int rows = Math.Min(rowsPerChunk, tile.Height - tile.UploadedRows);
+                    int stripBytes = rows * rowBytes;
+                    // P0 B3 (08-06): paski bazy orto przez fence'owany ring PBO zamiast pamięci klienta —
+                    // każdy kliencki TexSubImage2D to wewnętrzny staging ANGLE per wywołanie (kandydat osadu
+                    // po falsyfikacji churnu buforów w B2). Fallback = dotychczasowa ścieżka.
+                    // Gate "pbo" na routing — MAPATUR_GL_POOL=0 musi wracać do ścieżki sprzed B3.
+                    if (GlPoolOn("pbo") && StageChunkInPbo(g, tile.Rgba, (long)tile.UploadedRows * rowBytes, stripBytes, UpOrtho))
                     {
                         g.TexSubImage2D(
                             TextureTarget.Texture2D, 0, 0, tile.UploadedRows,
                             (uint)tile.Width, (uint)rows,
-                            PixelFormat.Rgba, PixelType.UnsignedByte, p);
+                            PixelFormat.Rgba, PixelType.UnsignedByte, null);
+                        g.BindBuffer(BufferTargetARB.PixelUnpackBuffer, 0);
+                    }
+                    else
+                    {
+                        fixed (byte* p = &tile.Rgba[(long)tile.UploadedRows * rowBytes])
+                        {
+                            g.TexSubImage2D(
+                                TextureTarget.Texture2D, 0, 0, tile.UploadedRows,
+                                (uint)tile.Width, (uint)rows,
+                                PixelFormat.Rgba, PixelType.UnsignedByte, p);
+                        }
+                    }
+
+                    tile.UploadedRows += rows;
+                    if (frameClock.Elapsed.TotalMilliseconds - start >= BaseUploadLimit)
+                    {
+                        break;
                     }
                 }
 
-                tile.UploadedRows += rows;
-                if (frameClock.ElapsedMilliseconds - start >= OrthoUploadBudgetMsPerFrame)
+                if (tile.UploadedRows < tile.Height)
                 {
-                    break;
+                    break; // budget spent mid-cell — resume next frame
                 }
-            }
 
-            if (tile.UploadedRows < tile.Height)
-            {
-                break; // budget spent mid-cell — resume next frame
+                // Last strip landed: build the mip chain + sampling params, then promote the texture so the
+                // draw path starts using it (a partially filled texture must never be sampled).
+                g.GenerateMipmap(TextureTarget.Texture2D);
             }
-
-            // Last strip landed: build the mip chain + sampling params, then promote the texture so the
-            // draw path starts using it (a partially filled texture must never be sampled).
-            g.GenerateMipmap(TextureTarget.Texture2D);
             g.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.LinearMipmapLinear);
             g.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
             g.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
@@ -9450,11 +9524,13 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
                 "[GL3D] ortho cell uploaded (strip-sliced): {W}x{H}px, mipmapped + anisotropy x{Aniso} (driver max x{MaxAniso})",
                 tile.Width, tile.Height, aniso, maxAniso[0]);
 
-            if (frameClock.ElapsedMilliseconds - start >= OrthoUploadBudgetMsPerFrame)
+            if (frameClock.Elapsed.TotalMilliseconds - start >= BaseUploadLimit)
             {
                 break;
             }
         }
+
+        frameUploads.Charge(frameClock.Elapsed.TotalMilliseconds - start);
 
         g.BindTexture(TextureTarget.Texture2D, 0);
     }
@@ -9472,6 +9548,11 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         }
 
         lastMemLogTick = now;
+        if (usePages)
+        {
+            Log.Information("[OrthoPages] pending={Pending}, tails={Tails}, regions={Regions}, errors={Errors}, upload ms {Timing}",
+                pageJobs.Count, uploadedTails, uploadedRegions, uploadErrors, PageUploadTimingSummary());
+        }
 
         // DISTINCT CPU bytes (RAM step 0, 2026-07-06): Rgba usually REFERENCES MasterRgba (near tier) —
         // summing both would double-count. Count each distinct array once, so the log answers "how much
@@ -9489,7 +9570,8 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
                 orthoCpuBytes += tile.Rgba.LongLength; // a third, transient buffer (tier change mid-swap)
             }
 
-            orthoGpuBytes += OrthoVramBudget.CellResidentBytes(tile.Width, tile.Height);
+            orthoGpuBytes += tile.StorageBytes;
+            orthoCpuBytes += tile.Packed?.LongLength ?? 0;
         }
 
         orthoCpuBytes += masterBytes + farBytes;
@@ -9553,7 +9635,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         long perCell = 0;
         foreach (OrthoTile tile in orthoTiles)
         {
-            long bytes = OrthoVramBudget.CellResidentBytes(tile.Width, tile.Height);
+            long bytes = tile.StorageBytes;
             if (bytes > perCell)
             {
                 perCell = bytes;
@@ -9996,7 +10078,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         orthoSamplerLocation = g.GetUniformLocation(program, "uOrtho");
         useOrthoLocation = g.GetUniformLocation(program, "uUseOrtho");
         orthoGlobalFadeLocation = g.GetUniformLocation(program, "uOrthoGlobalFade");
-        orthoTexelLocation = g.GetUniformLocation(program, "uOrthoTexel");
+        orthoUvScaleLocation = g.GetUniformLocation(program, "uOrthoUvScale");
         slopeModeLocation = g.GetUniformLocation(program, "uSlopeMode");
         slopePaletteLocation = g.GetUniformLocation(program, "uSlopePalette");
         sharpenLocation = g.GetUniformLocation(program, "uSharpen");
@@ -12631,7 +12713,12 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
             return;
         }
 
-        long start = frameClock.ElapsedMilliseconds;
+        // A full mesh queue previously spent all six milliseconds on every paint.
+        // Share the transfer window as soon as the first photo is waiting to upload.
+        bool photosPending = pageJobs.Count > 0 || orthoUploadQueue.Count > 0
+            || (det1mLoaded is not null && !det1mReady);
+        double limit = usePages ? frameUploads.MeshAllowance(photosPending) : TileUploadBudgetMsPerFrame;
+        double start = frameClock.Elapsed.TotalMilliseconds;
         long uploadedBytes = 0;
         do
         {
@@ -12646,7 +12733,7 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         }
         while (pendingTileUploads.Count > 0
             && uploadedBytes < TileUploadBudgetBytesPerFrame
-            && frameClock.ElapsedMilliseconds - start < TileUploadBudgetMsPerFrame);
+            && frameClock.Elapsed.TotalMilliseconds - start < limit);
     }
 
     // De-duplicates near-parallel duplicate trails ONCE per distinct input set (OSM relation + underlying way),
@@ -15132,7 +15219,18 @@ internal sealed unsafe class Terrain3DGlRenderer : IDisposable
         }
 
         det05FreeLayers.Clear();
+        det05FullFreeLayers.Clear();
+        det05TailMode = false;
         det05ArrayUniformsTick = -1;
+        foreach (uint texture in new[] { det25ArrayTexture, det1mArrayTexture, det1mCovTexture })
+        {
+            if (texture != 0) { GlTrack.DeleteTexture(gl, texture); }
+        }
+
+        det25ArrayTexture = det1mArrayTexture = det1mCovTexture = 0;
+        pageJobs.Clear();
+        pageRequests.Clear();
+        coarseReader = fineReader = null;
         foreach (OrthoTile t in orthoTiles)
         {
             if (t.Texture != 0)
