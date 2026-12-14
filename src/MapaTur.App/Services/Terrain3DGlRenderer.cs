@@ -1625,16 +1625,30 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         "in vec2 vUv;\n" +
         "uniform sampler2D uTex;\n" +   // bright-pass mask (sun/sky bright, terrain black)
         "uniform vec2 uSunUv;\n" +      // sun position in this texture's UV space
+        "uniform float uAspect;\n" +    // width / height, so the source falloff is round on screen
         "out vec4 fragColor;\n" +
+        // Ray source = the bright pass weighted by screen distance from the sun and capped in energy. Without
+        // this the Hosek-Wilkie dome (HDR, up to 4.0 near a low sun) made the whole bright sky a ray source and
+        // the march summed it about 3.5x over the frame: 39% of the frame pure white looking at the December
+        // noon sun (measured 2026-12-14). The falloff keeps the source where the legacy sky had it: the sun and
+        // its halo (1/e at ~0.08 of the frame height, about the halo's 3.7 degrees), so shafts still stream out
+        // through gaps in the ridges; a wider source (exp -18 d^2) still left a uniform veil, 20% of the frame white.
+        "vec3 raySource(vec2 uv){\n" +
+        "  vec2 d = (uv - uSunUv) * vec2(uAspect, 1.0);\n" +
+        "  return min(texture(uTex, uv).rgb, vec3(2.0)) * exp(-dot(d, d) * 150.0);\n" +
+        "}\n" +
+        // Interleaved gradient noise: a per-pixel start offset along the march turns the 24 discrete copies
+        // of the sun (stepped squares around it) into fine grain that the composite's upsample smooths.
+        "float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n" +
         "void main(){\n" +
         "  const int N = 24;\n" +
         "  vec2 delta = (vUv - uSunUv) * (1.0 / float(N));\n" + // density 1.0; marches toward the sun
-        "  vec2 uv = vUv;\n" +
-        "  vec3 col = texture(uTex, uv).rgb;\n" +
+        "  vec2 uv = vUv - (delta * ign(gl_FragCoord.xy));\n" +
+        "  vec3 col = raySource(uv);\n" +
         "  float decay = 1.0;\n" +
         "  for (int i = 0; i < N; i++) {\n" +
         "    uv -= delta;\n" +
-        "    col += texture(uTex, uv).rgb * decay * 0.5;\n" + // weight 0.5
+        "    col += raySource(uv) * decay * 0.5;\n" + // weight 0.5
         "    decay *= 0.93;\n" +
         "  }\n" +
         "  fragColor = vec4(col * 0.5, 1.0);\n" + // exposure
@@ -3308,7 +3322,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private uint bloomBrightProgram, bloomBlurProgram, bloomCompositeProgram, godrayProgram;
     private int bloomBrightTexLoc = -1, bloomBrightThresholdLoc = -1;
     private int bloomBlurTexLoc = -1, bloomBlurDirLoc = -1;
-    private int godrayTexLoc = -1, godraySunUvLoc = -1;
+    private int godrayTexLoc = -1, godraySunUvLoc = -1, godrayAspectLoc = -1;
     private int bloomCompSceneLoc = -1, bloomCompBloomLoc = -1, bloomCompIntensityLoc = -1;
     private int bloomCompTonemapLoc = -1, bloomCompExposureLoc = -1;
     private int postTonemapLoc = -1, postExposureLoc = -1;
@@ -6451,7 +6465,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             godrayProgram = 0;
             bloomBrightTexLoc = bloomBrightThresholdLoc = -1;
             bloomBlurTexLoc = bloomBlurDirLoc = -1;
-            godrayTexLoc = godraySunUvLoc = -1;
+            godrayTexLoc = godraySunUvLoc = godrayAspectLoc = -1;
             bloomCompSceneLoc = bloomCompBloomLoc = bloomCompIntensityLoc = -1;
             bloomCompTonemapLoc = bloomCompExposureLoc = -1;
             postTonemapLoc = postExposureLoc = -1;
@@ -7781,7 +7795,9 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             : (false, Vector2.Zero);
         // With animated effects off, skip the bloom blur + god-ray passes (their cost is only worth it for the
         // glowing/golden look) — a flat composite keeps the still scene cheap.
-        float godrayIntensity = (animateAtmosphere && sunVisible && atmosphere is not null) ? atmosphere.SunGlowIntensity * 1.3f : 0f;
+        float godrayIntensity = (animateAtmosphere && sunVisible && atmosphere is not null)
+            ? atmosphere.SunGlowIntensity * 1.3f * SunScreenProjection.RayVisibility(sunUv)
+            : 0f;
         float bloomIntensity = animateAtmosphere ? (atmosphere?.BloomIntensity ?? 0f) : 0f;
         float bloomThreshold = atmosphere?.BloomThreshold ?? 1f;
         // Bisekcja artefaktów pod-słońce (08-13, „poziomice zamiast promieni"): MAPATUR_KILL_FX
@@ -8764,6 +8780,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
                 g.BindTexture(TextureTarget.Texture2D, bloomBrightTex);
                 g.Uniform1(godrayTexLoc, 0);
                 g.Uniform2(godraySunUvLoc, sunUvX, sunUvY);
+                g.Uniform1(godrayAspectLoc, (float)width / height);
                 GlTrack.CountDraw();
                 g.DrawArrays(PrimitiveType.Triangles, 0, 3);
             }
@@ -10380,6 +10397,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         godrayProgram = BuildPostProgram(g, GodrayFragmentShaderSource, "God rays");
         godrayTexLoc = g.GetUniformLocation(godrayProgram, "uTex");
         godraySunUvLoc = g.GetUniformLocation(godrayProgram, "uSunUv");
+        godrayAspectLoc = g.GetUniformLocation(godrayProgram, "uAspect");
         hazeProgram = BuildPostProgram(g, HazeFragmentShaderSource, "Heat haze");
         hazeSceneLoc = g.GetUniformLocation(hazeProgram, "uScene");
         hazeHeatLoc = g.GetUniformLocation(hazeProgram, "uHeat");

@@ -20,6 +20,14 @@ public static class SunScreenProjection
     // margin around [0,1] before declaring the sun off-screen.
     private const float FrameMargin = 0.25f;
 
+    /// <summary>Fade the shafts smoothly as the source leaves the viewport, before the culling boundary.</summary>
+    public static float RayVisibility(Vector2 uv)
+    {
+        float outside = MathF.Max(MathF.Abs(uv.X - 0.5f), MathF.Abs(uv.Y - 0.5f)) - 0.5f;
+        float t = Math.Clamp(outside / FrameMargin, 0f, 1f);
+        return 1f - (t * t * (3f - (2f * t)));
+    }
+
     /// <summary>
     /// Returns whether the god-ray pass should draw and, if so, the sun's UV position (bottom-left origin,
     /// matching the post passes).

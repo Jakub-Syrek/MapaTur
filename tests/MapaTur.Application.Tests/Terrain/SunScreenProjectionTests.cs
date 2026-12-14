@@ -14,6 +14,35 @@ namespace MapaTur.Application.Tests.Terrain;
 /// </summary>
 public sealed class SunScreenProjectionTests
 {
+    [Theory]
+    [InlineData(0.5f, 0.5f, 1f)]
+    [InlineData(0f, 0.5f, 1f)]
+    [InlineData(0.5f, 1.125f, 0.5f)]
+    [InlineData(-0.25f, 0.5f, 0f)]
+    [InlineData(0.5f, 1.5f, 0f)]
+    public void Should_fade_scattering_continuously_outside_the_viewport(float x, float y, float expected)
+    {
+        float weight = SunScreenProjection.RayVisibility(new Vector2(x, y));
+
+        weight.Should().BeApproximately(expected, 0.0001f);
+    }
+
+    [Fact]
+    public void Should_not_persist_the_camera_used_for_comparison_frames()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "MapaTur.App")))
+        {
+            root = root.Parent;
+        }
+
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "MapaTur.App", "Views", "Terrain3DView.xaml.cs"));
+        int save = source.IndexOf("private void OnCameraSaveTick(", StringComparison.Ordinal);
+        int write = source.IndexOf("CameraState = serialized", save, StringComparison.Ordinal);
+
+        source[save..write].Should().Contain("string.IsNullOrEmpty(HarnessStartPose)");
+    }
+
     private static Camera3D LookingTowardNegativeX() => new()
     {
         Target = Vector3.Zero,
