@@ -3581,12 +3581,14 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private DetailElevationField? lastRoadDetail;
 
     private LineBuffers? offTrailLines;
+    private readonly PendingRibbon offTrailBuild = new();
     private IReadOnlyList<Trail>? lastOffTrailTracks;
     private DemRaster? lastOffTrailRaster;
     private TerrainMesh3D? lastOffTrailMesh;
     private DetailElevationField? lastOffTrailDetail;
 
     private LineBuffers? exposedLines;
+    private readonly PendingRibbon exposedBuild = new();
     private IReadOnlyList<Trail>? lastExposed;
     private DemRaster? lastExposedRaster;
     private TerrainMesh3D? lastExposedMesh;
@@ -6171,11 +6173,13 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             lastRoadMesh = null;
             lastRoadDetail = null;
             offTrailLines = null;
+            offTrailBuild.Clear();
             lastOffTrailTracks = null;
             lastOffTrailRaster = null;
             lastOffTrailMesh = null;
             lastOffTrailDetail = null;
             exposedLines = null;
+            exposedBuild.Clear();
             lastExposed = null;
             lastExposedRaster = null;
             lastExposedMesh = null;
@@ -13416,20 +13420,28 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             || !ReferenceEquals(lastOffTrailMesh, mesh)
             || !ReferenceEquals(lastOffTrailDetail, detail))
         {
-            DeleteLine(g, ref offTrailLines);
-            IReadOnlyList<TrailWorldLine> world = Trail3DWorldProjection.ToWorld(tracks, raster, mesh, OffTrailLiftMeters, detail, BakedElevationIndex);
-
-            var ribbon = new RibbonBuilder();
-            foreach (TrailWorldLine line in world)
+            // Built on a worker like the trails (the first build blocked the first scene); the previous line
+            // stays on screen until the new one is ready.
+            MapaTur.Application.Terrain.BakedTileAvailabilityIndex? index = BakedElevationIndex;
+            RibbonBuilder? built = PollRibbonBuild(offTrailBuild, [tracks, raster, mesh, detail], () =>
             {
-                ribbon.Append(line.World, OffTrailR, OffTrailG, OffTrailB, OffTrailAlpha);
-            }
+                var ribbon = new RibbonBuilder();
+                foreach (TrailWorldLine line in Trail3DWorldProjection.ToWorld(tracks, raster, mesh, OffTrailLiftMeters, detail, index))
+                {
+                    ribbon.Append(line.World, OffTrailR, OffTrailG, OffTrailB, OffTrailAlpha);
+                }
 
-            offTrailLines = UploadLine(g, ribbon);
-            lastOffTrailTracks = tracks;
-            lastOffTrailRaster = raster;
-            lastOffTrailMesh = mesh;
-            lastOffTrailDetail = detail;
+                return ribbon;
+            });
+            if (built is not null)
+            {
+                DeleteLine(g, ref offTrailLines);
+                offTrailLines = UploadLine(g, built);
+                lastOffTrailTracks = tracks;
+                lastOffTrailRaster = raster;
+                lastOffTrailMesh = mesh;
+                lastOffTrailDetail = detail;
+            }
         }
 
         g.Enable(EnableCap.Blend);
@@ -13535,24 +13547,31 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             || !ReferenceEquals(lastExposedMesh, mesh)
             || !ReferenceEquals(lastExposedDetail, detail))
         {
-            DeleteLine(g, ref exposedLines);
             // Exposed routes are Trail polylines (sac_scale / via_ferrata); reuse the trail world projection
             // (which densifies + seats them on the 1 m detail), then draw DASHED so they read as dotted lines.
-            IReadOnlyList<TrailWorldLine> world = Trail3DWorldProjection.ToWorld(exposed, raster, mesh, ExposedRouteLiftMeters, detail, BakedElevationIndex);
-
-            var ribbon = new RibbonBuilder();
-            foreach (TrailWorldLine line in world)
+            // Built on a worker like the trails; the previous line stays until the new one is ready.
+            MapaTur.Application.Terrain.BakedTileAvailabilityIndex? index = BakedElevationIndex;
+            RibbonBuilder? built = PollRibbonBuild(exposedBuild, [exposed, raster, mesh, detail], () =>
             {
-                // dash=1 / gap=3 over the ~5 m densified segments → ~5 m mark every ~20 m: clearly separated dots
-                // sitting on top of (and punctuating) any trail the exposed route runs along.
-                ribbon.AppendDashed(line.World, ExposedR, ExposedG, ExposedB, dashSegments: 1, gapSegments: 3);
-            }
+                var ribbon = new RibbonBuilder();
+                foreach (TrailWorldLine line in Trail3DWorldProjection.ToWorld(exposed, raster, mesh, ExposedRouteLiftMeters, detail, index))
+                {
+                    // dash=1 / gap=3 over the ~5 m densified segments → ~5 m mark every ~20 m: clearly separated
+                    // dots sitting on top of (and punctuating) any trail the exposed route runs along.
+                    ribbon.AppendDashed(line.World, ExposedR, ExposedG, ExposedB, dashSegments: 1, gapSegments: 3);
+                }
 
-            exposedLines = UploadLine(g, ribbon);
-            lastExposed = exposed;
-            lastExposedRaster = raster;
-            lastExposedMesh = mesh;
-            lastExposedDetail = detail;
+                return ribbon;
+            });
+            if (built is not null)
+            {
+                DeleteLine(g, ref exposedLines);
+                exposedLines = UploadLine(g, built);
+                lastExposed = exposed;
+                lastExposedRaster = raster;
+                lastExposedMesh = mesh;
+                lastExposedDetail = detail;
+            }
         }
 
         DrawLine(g, exposedLines, ExposedRouteHalfWidthPx * widthScale);
@@ -13689,6 +13708,58 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     // Each vertex carries its own position, the segment's OTHER endpoint and a ±1 side; the line shader
     // offsets it perpendicular to the on-screen segment by the pixel half-width. Segments touching an
     // out-of-DEM (NaN) vertex are skipped so the ribbon breaks at the terrain edge.
+    // A line geometry build running on a worker, keyed by the identity of its inputs.
+    private sealed class PendingRibbon
+    {
+        public Task<RibbonBuilder>? Task;
+        public object?[]? Key;
+
+        public void Clear()
+        {
+            Task = null;
+            Key = null;
+        }
+    }
+
+    // Returns the finished ribbon for these inputs, or null while it builds; starts a build when none runs for
+    // them. A failed build returns null once and is started again on the next call.
+    private static RibbonBuilder? PollRibbonBuild(PendingRibbon pending, object?[] key, Func<RibbonBuilder> build)
+    {
+        if (pending.Task is not null && pending.Key is not null && SameReferences(pending.Key, key))
+        {
+            if (!pending.Task.IsCompleted)
+            {
+                return null;
+            }
+
+            Task<RibbonBuilder> done = pending.Task;
+            pending.Clear();
+            return done.IsCompletedSuccessfully ? done.Result : null;
+        }
+
+        pending.Key = key;
+        pending.Task = Task.Run(build);
+        return null;
+    }
+
+    private static bool SameReferences(object?[] a, object?[] b)
+    {
+        if (a.Length != b.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (!ReferenceEquals(a[i], b[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private sealed class RibbonBuilder
     {
         public readonly List<float> Positions = new();
