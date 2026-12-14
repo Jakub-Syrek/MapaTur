@@ -21,8 +21,8 @@ public sealed class OrthoPackIndex
     public readonly record struct CellEntry(int Ci, int Cj, int CellPx, ushort PageCount, long FileBytes);
 
     private readonly CellEntry[] cells;
-    private readonly HashSet<long> cellSet;
-    private readonly HashSet<long> tileSet;
+    private readonly HashSet<(int A, int B)> cellSet;
+    private readonly HashSet<(int A, int B)> tileSet;
 
     /// <summary>Kafli na bok celi (det05: 16, det25/det1m: 8).</summary>
     public int TilesPerCell { get; }
@@ -30,25 +30,23 @@ public sealed class OrthoPackIndex
     /// <summary>Wszystkie pokryte cele warstwy.</summary>
     public IReadOnlyList<CellEntry> Cells => cells;
 
-    private OrthoPackIndex(int tilesPerCell, CellEntry[] cells, HashSet<long> tileSet)
+    private OrthoPackIndex(int tilesPerCell, CellEntry[] cells, HashSet<(int A, int B)> tileSet)
     {
         TilesPerCell = tilesPerCell;
         this.cells = cells;
         this.tileSet = tileSet;
-        cellSet = new HashSet<long>(cells.Length);
+        cellSet = new HashSet<(int A, int B)>(cells.Length);
         foreach (CellEntry c in cells)
         {
-            cellSet.Add(Key(c.Ci, c.Cj));
+            cellSet.Add((c.Ci, c.Cj));
         }
     }
 
-    private static long Key(int a, int b) => ((long)a << 32) | (uint)b;
-
     /// <summary>Czy cela (ci,cj) ma pakiet `.opk`.</summary>
-    public bool IsCellCovered(int ci, int cj) => cellSet.Contains(Key(ci, cj));
+    public bool IsCellCovered(int ci, int cj) => cellSet.Contains((ci, cj));
 
     /// <summary>Czy kafel źródłowy (ti,tj) istniał w bake'u (bitmapa pokrycia — shaderowy coverage-gate).</summary>
-    public bool IsTileCovered(int ti, int tj) => tileSet.Contains(Key(ti, tj));
+    public bool IsTileCovered(int ti, int tj) => tileSet.Contains((ti, tj));
 
     // Memoizacja werdyktów okien (2026-08-05): planner det05 pyta o CAŁY pierścień (256-289 cel przy
     // promieniu 3200 m) CO KLATKĘ, a cela niepokryta płaci pełne 16×16 sond w tileSet (1,14 mln wpisów =
@@ -182,13 +180,12 @@ public sealed class OrthoPackIndex
                     BinaryPrimitives.ReadUInt32LittleEndian(row[16..]));
             }
 
-            var tiles = new HashSet<long>(tileCount);
+            var tiles = new HashSet<(int A, int B)>(tileCount);
             Span<byte> tile = stackalloc byte[8];
             for (int i = 0; i < tileCount; i++)
             {
                 fs.ReadExactly(tile);
-                tiles.Add(Key(
-                    BinaryPrimitives.ReadInt32LittleEndian(tile),
+                tiles.Add((BinaryPrimitives.ReadInt32LittleEndian(tile),
                     BinaryPrimitives.ReadInt32LittleEndian(tile[4..])));
             }
 

@@ -290,11 +290,12 @@ public sealed class OrthoPagePack : IDisposable
     }
 
     // CRC-32 (IEEE 802.3, odbity wielomian 0xEDB88320) — tablicowy, bez zależności NuGet.
-    private static readonly uint[] CrcTable = BuildCrcTable();
+    private static readonly uint[][] CrcTables = BuildCrcTables();
 
-    private static uint[] BuildCrcTable()
+    private static uint[][] BuildCrcTables()
     {
-        var table = new uint[256];
+        var tables = new uint[8][];
+        tables[0] = new uint[256];
         for (uint i = 0; i < 256; i++)
         {
             uint c = i;
@@ -303,18 +304,44 @@ public sealed class OrthoPagePack : IDisposable
                 c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
             }
 
-            table[i] = c;
+            tables[0][i] = c;
         }
 
-        return table;
+        for (int slice = 1; slice < tables.Length; slice++)
+        {
+            tables[slice] = new uint[256];
+            for (int i = 0; i < 256; i++)
+            {
+                uint c = tables[slice - 1][i];
+                tables[slice][i] = tables[0][c & 0xFF] ^ (c >> 8);
+            }
+        }
+
+        return tables;
     }
 
     private static uint Crc32(ReadOnlySpan<byte> data)
     {
         uint crc = 0xFFFFFFFFu;
-        foreach (byte b in data)
+        int offset = 0;
+        while (data.Length - offset >= 8)
         {
-            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
+            uint first = BinaryPrimitives.ReadUInt32LittleEndian(data[offset..]) ^ crc;
+            uint second = BinaryPrimitives.ReadUInt32LittleEndian(data[(offset + 4)..]);
+            crc = CrcTables[7][first & 0xFF]
+                ^ CrcTables[6][(first >> 8) & 0xFF]
+                ^ CrcTables[5][(first >> 16) & 0xFF]
+                ^ CrcTables[4][first >> 24]
+                ^ CrcTables[3][second & 0xFF]
+                ^ CrcTables[2][(second >> 8) & 0xFF]
+                ^ CrcTables[1][(second >> 16) & 0xFF]
+                ^ CrcTables[0][second >> 24];
+            offset += 8;
+        }
+
+        while (offset < data.Length)
+        {
+            crc = CrcTables[0][(crc ^ data[offset++]) & 0xFF] ^ (crc >> 8);
         }
 
         return crc ^ 0xFFFFFFFFu;

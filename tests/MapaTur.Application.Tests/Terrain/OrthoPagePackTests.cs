@@ -51,6 +51,19 @@ public sealed class OrthoPagePackTests : IDisposable
     }
 
     [Fact]
+    public void Write_UsesIeeeCrc32ForPayloadIncludingShortTail()
+    {
+        byte[] payload = System.Text.Encoding.ASCII.GetBytes("123456789");
+        OrthoPagePack.Write(PackPath, 8192, [new OrthoPagePack.PageData(1, 0, payload, 0)]);
+        using FileStream fs = File.OpenRead(PackPath);
+        fs.Position = 32 + 20; // CRC field of the first TOC entry
+        Span<byte> crcBytes = stackalloc byte[4];
+        fs.ReadExactly(crcBytes);
+
+        System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(crcBytes).Should().Be(0xCBF43926);
+    }
+
+    [Fact]
     public void Open_MissingFile_ReturnsNull()
     {
         OrthoPagePack.Open(Path.Combine(dir, "absent.opk"), 8192).Should().BeNull();

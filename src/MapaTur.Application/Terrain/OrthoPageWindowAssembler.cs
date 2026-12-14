@@ -22,9 +22,6 @@ public static class OrthoPageWindowAssembler
 {
     private const int TilePx = 512;
 
-    // DXT1a transparent-black: c0=c1=0 (tryb 3-kolorowy), wszystkie indeksy 3 (0xFF ×4).
-    private static readonly byte[] TransparentBlock = { 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
-
     /// <summary>
     /// Montuje wyłącznie gruby ogon mipów celi, bez czytania stron kafli. To pierwszy etap streamingu:
     /// dla det05 <paramref name="minimumLevel"/> = 2 daje od razu 20 cm/px, podczas gdy poziomy 0-1
@@ -54,10 +51,7 @@ public static class OrthoPageWindowAssembler
         ArgumentOutOfRangeException.ThrowIfLessThan(chainDest.Length, chainSize);
 
         int firstDestOff = MipOffset(cellPx, minimumLevel);
-        for (int o = firstDestOff; o + 8 <= chainSize; o += 8)
-        {
-            TransparentBlock.CopyTo(chainDest, o);
-        }
+        Bc1TransparentFill.Fill(chainDest, firstDestOff, chainSize - firstDestOff);
 
         int tailBytesMax = 0;
         for (int px = groupPx / 2; px >= 1; px /= 2)
@@ -166,10 +160,7 @@ public static class OrthoPageWindowAssembler
 
         int level0Bytes = Bc1Encoder.EncodedSize(cellPx, cellPx);
         int level1Bytes = Bc1Encoder.EncodedSize(cellPx / 2, cellPx / 2);
-        for (int o = 0; o + 8 <= level0Bytes + level1Bytes; o += 8)
-        {
-            TransparentBlock.CopyTo(chainDest, o);
-        }
+        Bc1TransparentFill.Fill(chainDest, 0, level0Bytes + level1Bytes);
 
         int mip0Bytes = Bc1Encoder.EncodedSize(TilePx, TilePx);
         int mip1Bytes = Bc1Encoder.EncodedSize(TilePx / 2, TilePx / 2);
@@ -255,10 +246,7 @@ public static class OrthoPageWindowAssembler
         pagesRead = 0;
 
         // Prefill przezroczystością — dziury (kafle bez stron, brakujące pakiety) mają przepuszczać bazę.
-        for (int o = 0; o + 8 <= chainSize; o += 8)
-        {
-            TransparentBlock.CopyTo(chainDest, o);
-        }
+        Bc1TransparentFill.Fill(chainDest, 0, chainSize);
 
         // Pooling (2026-07-24, frame gapy 150-320 ms z pauz gen2-GC): JEDEN bufor stron i JEDEN scratch
         // zstd wynajete na cale wywolanie zamiast new byte[] per strona (256 stron + tail ~15 MB na cele

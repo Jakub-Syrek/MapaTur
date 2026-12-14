@@ -4,11 +4,11 @@ namespace MapaTur.Application.Terrain;
 /// One resident detail-grid cell and the GPU-array slot that owns its texture.
 /// Alpha is quantized because it is only the short promote fade (0..1 in the shader).
 /// </summary>
-public readonly record struct DetailCellSlot(int Ci, int Cj, int Slot, byte Alpha, byte MinimumLod = 0);
+public readonly record struct DetailCellSlot(int Ci, int Cj, int Slot, byte Alpha, byte MinimumLod = 0, ushort Regions = 0);
 
 /// <summary>
 /// A bounded open-addressed hash table uploaded directly as <c>ivec4[]</c>:
-/// <c>(ci, cj, textureSlot, minimumLod&lt;&lt;8 | alphaByte)</c>. It replaces the fragment shader's linear scan over every
+/// <c>(ci, cj, textureSlot, regions&lt;&lt;16 | minimumLod&lt;&lt;8 | alphaByte)</c>. It replaces the fragment shader's linear scan over every
 /// resident cell. The table builder searches for a seed whose longest probe chain fits the fixed shader
 /// bound, so lookup cost cannot grow with the residency cap.
 /// </summary>
@@ -123,7 +123,7 @@ public sealed class DetailCellSlotHash
                     packedEntries[offset] = cell.Ci;
                     packedEntries[offset + 1] = cell.Cj;
                     packedEntries[offset + 2] = cell.Slot;
-                    packedEntries[offset + 3] = (cell.MinimumLod << 8) | cell.Alpha;
+                    packedEntries[offset + 3] = (cell.Regions << 16) | (cell.MinimumLod << 8) | cell.Alpha;
                     longest = Math.Max(longest, probe + 1);
                     placed = true;
                     break;

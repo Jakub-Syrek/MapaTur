@@ -60,6 +60,12 @@ public sealed class TwoLevelDetailResidencyPolicy
     /// </summary>
     private const int StickyMarginCells = 6;
 
+    /// <summary>Limit the planner to the slots actually allocated, before distributing spare bytes.</summary>
+    public TwoLevelDetailResidencyPolicy WithLimits(int fineCells, int coarseCells) => new(
+        this.fine with { HardCap = Math.Clamp(fineCells, 0, this.fine.HardCap) },
+        this.coarse with { HardCap = Math.Clamp(coarseCells, 0, this.coarse.HardCap) },
+        this.totalBudgetBytes, this.coarseBackingCells);
+
     /// <summary>
     /// The desired resident cells for both levels this frame, given the camera focus + velocity and the base
     /// ortho's already-resident bytes. The coarse fallback under the fine ring is reserved first, then det05 is

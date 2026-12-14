@@ -17,12 +17,6 @@ public static class Det1mChainComposer
     private const int BlockPx = 4;
     private const int BlockBytes = 8;
 
-    // DXT1a transparent-black (c0=c1=0 → tryb 3-kolorowy, wszystkie indeksy 3). Luki (brakujące strony,
-    // obszary bez pokrycia) MUSZĄ być tym blokiem, NIGDY zerami — zerowy blok BC1 to KRYJĄCA CZERŃ,
-    // którą filtrowanie rozwleka na sąsiadów (czarne pasy na SK pod Rysami, 2026-08-27; ta sama lekcja
-    // co czarne trójkąty 2026-07-24 i doktryna OrthoPageWindowAssembler).
-    private static readonly byte[] TransparentBlock = { 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
-
     /// <summary>
     /// Fills <paramref name="chainDest"/> (≥ <see cref="Bc1MipChain.ByteSize"/>(<paramref name="cellPx"/>))
     /// with the cell's mip chain and reports per-page coverage bits (bit index = ly*pagesPerEdge + lx,
@@ -58,10 +52,7 @@ public static class Det1mChainComposer
         }
 
         int chainSize = Bc1MipChain.ByteSize(cellPx);
-        for (int o = 0; o + BlockBytes <= chainSize; o += BlockBytes)
-        {
-            TransparentBlock.CopyTo(chainDest, o);
-        }
+        Bc1TransparentFill.Fill(chainDest, 0, chainSize);
 
         Buffer.BlockCopy(tail, 0, chainDest, MipOffset(cellPx, tailInfo.Level), tail.Length);
 
