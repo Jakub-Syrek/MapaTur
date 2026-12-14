@@ -961,7 +961,7 @@ Realizacja stałej zasady „warstwy zgrubne DERYWUJEMY z detalu, nie pobieramy 
 usera 08-26: „A pełny" (pełna derywacja na pokryciu det05, nie łatka lokalna).
 **WERDYKT WIZUALNY USERA 08-26 (po bake, w apce): „jest ok, szew przy Zakopanem nie przeszkadza"
 — stan ODEBRANY, nie cofać (zasada 19).** Szew granicy pokrycia = świadomie zaakceptowany koszt;
-domknie go przyszły fetch det05 regionu C + re-run `--write`.
+domknie go przyszły fetch det05 regionu C + ponowna derywacja (aktualny staged proces: §18).
 
 **DIAGNOZA (pomiar 08-25, próbka alpejska PLAN-ALPY §10):** det25 PL z WMS StandardResolution
 zawiera płaski, mleczno-niebieski rocznik: nad doliną Rybiego Potoku (schronisko MO, obie tafle;
@@ -978,13 +978,13 @@ NIE wymaga derywacji i zostaje nietknięte.
 **RECEPTA (wykonana 08-26):**
 ```
 python testdata/maps/derive-det25-from-det05.py --dry     # zasieg (log: kafle z kompletem 25/25)
-python testdata/maps/derive-det25-from-det05.py --write   # derywacja (backup + lista automatycznie)
+# 2026-08-26 historical direct write: --write (removed; new data use the staged process in §18).
 # potem OKNO APP-LOCK: robocopy det25 repo->AppData (/E /XO), bake przyrostowy:
 dotnet run --project src/MapaTur.OrthoBake -c Release -- --layer det25 --src <AppData>\det25 \
   --out <AppData>\...\opk\det25 --det1m-out <AppData>\...\opk\det1m
 # verify-full det25 i det1m (--verify-full --out <opk\...>), apka -> werdykt usera
 ```
-Kluczowe własności narzędzia (docstring ma pełny opis): wejście = det05 z **AppData** (zbiór
+Historyczne własności przebiegu (08-26): wejście = det05 z **AppData** (zbiór
 zaakceptowany; repo-det05 ma ~77 tys. nieprzetworzonych kafli z fetchu regionu C — NIE wolno ich
 wciągać przed pipeline'em §11–13); zakres = istniejące kafle det25 spoza `_sk-pilot-added.txt`
 z kompletem 25/25 dzieci; NoData (czysta czerń) nie rozcieńcza średniej bloku; zapis WebP q90 m5;
@@ -1002,7 +1002,7 @@ prostą linią przez rejon Zakopanego (lat ~49.30, lon 19.80–20.10) i zachód 
 (lon ~19.80): na południe czysty rocznik det05 2021-09, na północ zostaje mleczno-niebieski WMS.
 Derywacja przenosi też do det25 wypalone cienie 2021 z det05 (spójne z pierścieniem 5 cm z bliska;
 deshadow R4 naprawi kiedyś OBA poziomy jedną re-derywacją). **Docelowe domknięcie szwu granicy =
-dokończenie fetchu det05 regionu C (§0-A: rocznik!) + ponowny `--write`** (narzędzie idempotentne —
+dokończenie fetchu det05 regionu C (§0-A: rocznik!) + staged proces §18** (narzędzie idempotentne —
 przeliczy tylko nowe komplety 25/25); ewentualna harmonizacja pasa WMS na północy = osobna decyzja
 usera (anti-patchwork §C.10: pole globalne, nie statystyki per-kafel).
 
@@ -1240,3 +1240,48 @@ dotnet run --project src/MapaTur.OrthoBake -c Release -- --base "<AD>\dem" --ver
 - Runtime: `OrthoBasePack.TryLoad` returns null for a missing, stale or corrupt sidecar. The app then falls
   back to decoding the PNG, so a bad sidecar never renders.
 - Re-run after any change to a base PNG. The source length and timestamp make the sidecar stale.
+
+## §18. det25 PL after region C sync — derive only new complete parents (2026-12-14)
+
+The region C sync in §16 added accepted det05 children to AppData after the §14 det25 derivation. Astra's
+read-only audit (`C:\Repos\_notes\orch-p0-vram\astra\report-5.md` and `audit-reconciled.csv`) identified
+5,128 additional PL det25 parents with all 25 AppData children. Three more parents (232/58, 258/58 and
+286/58) have only 20/25 AppData children; repo-only children must not be used. The existing 13,656 derived
+parents and the SK list are excluded. The §14 script now selects only unlisted complete PL parents, reports
+errors without adding failed keys to the list, and supports a separate staging directory.
+
+Invariants: AppData det05 is read-only input; accepted det25 tiles, their backups, and AppData det25 are
+unchanged during staging. NoData black pixels are excluded from each 5×5 average as in §14. Existing
+accepted det25 variants must be preserved before any swap. The final visual check covers east, west, border
+and valleys; numeric checks alone cannot accept the appearance.
+
+```bash
+python testdata/maps/derive-det25-from-det05.py --dry
+# 2026-12-14: det25=65,691; det05(AppData)=1,344,456; SK=25,840; new complete=5,128
+python testdata/maps/derive-det25-from-det05.py --stage-dir dem/ortho-detail/tatry/det25-p1-20261214 --workers 4
+# Decode and compare the stage against AppData det05; inspect seams and blue cast before promotion.
+# Under APP-LOCK only: preserve the old det25 variant, then copy verified stage files to repo and AppData.
+# Under APP-LOCK: incremental OrthoBake det25 and det1m, followed by --verify-full for both layers.
+```
+
+Stage output is `det25-p1-20261214/{i}/{j}.webp`, with `_wms-derived-pending.txt` containing only
+successfully written keys. Record stage, promotion, bake and visual measurements here as each finishes.
+
+**2026-12-14 stage result (promotion held):** 5,128/5,128 WebP in 1,114 s, 0 derivation errors. The full
+decode and source parity check (`promote-det25-stage.py --check`) passed. The stage manifest exactly matches
+Astra's 5,128 AppData-complete candidates (`Compare-Object` diff=0); the three 20/25 parents are absent.
+`audit-ortho-blue-cast.py --dir <stage> --sample 200` found mean blue excess 2.08/255 (raw detail, handled
+by the existing shader) and 5/200 sampled tiles with >2% flat white. A paired 8 px edge audit of the same
+det25 boundaries before/after (`dev/p1-det25-stage-audit.py`) found 728 stage/existing boundary pairs;
+220 usable sampled pairs had median |dL| 2.39→4.88, p95 49.13→46.08, fraction >15/255 25.5%→31.8%.
+For 378 sampled internal stage pairs, p95 was 8.26→10.63. Several local boundaries grew by 54–116/255.
+The new tile 230/76 has a pure-white rectangular gap over valid old WMS imagery; 351/117 makes an old
+black coverage edge white. This stage is **not ready for promotion**. Repo det25, AppData det25 and `.opk`
+were not changed. APP-LOCK was released after the audit. The next data step must classify white NoData
+against genuine snow and address the large tone jumps before rechecking the stage.
+
+A full stage census (`dev/p1-det25-white-audit.py`, 4 px sampling) found 171/5,128 tiles with >0.1% white,
+146 with >2%, and 127 with >10%. Of the 146 above 2%, **129 are in parent row j=76**. The AppData
+det05 source 1150/380.webp (child of 230/76) itself has a flat white rectangular top band, so the
+derivation propagated source NoData; it is not a WebP or OrthoBake failure. This case is unlike the §11
+SK partials (exact-white max 1.5%, real snow/highlights) and must not lead to blanket white masking.

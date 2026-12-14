@@ -14,26 +14,21 @@ dlon25 = 5*dlon05, wspolna kotwica — jak wstawki §12). Zadnej chirurgii tonal
 piksel swiety) — tresc 1:1 z odebranej warstwy 5 cm. NoData det05 (czysta czern 0,0,0) nie rozcienczaja
 sredniej: blok liczy srednia z pikseli niezerowych, blok caly zerowy -> (0,0,0).
 
-WEJSCIE det05 = katalog AppData (zbior ZAAKCEPTOWANY, przeszedl bake+werdykty; odczyt read-only).
-Repo-det05 ma ~77 tys. kafli wiecej z niedokonczonego fetchu regionu C o nieznanym stanie przetworzenia
-(znaki wodne/harmonizacja) — NIE wolno ich wciagac do det25, dopoki nie przejda pipeline'u §11-13.
-WYJSCIE = master repo `dem/ortho-detail/tatry/det25` (potem robocopy -> AppData + bake przyrostowy).
+WEJSCIE det05 = katalog AppData (aktywny zbior po bake; odczyt read-only). Odbior wizualny
+nowego obszaru regionu C pozostaje otwarty (§16), a czesc det05 ma biale braki (§18).
+Nie dolaczaj dzieci dostepnych tylko w repo: nie przeszly pelnego pipeline'u §11-13.
+WYJSCIE = osobny stage. Podmiana master i AppData dopiero po QA (`promote-det25-stage.py`).
 
-Backup: pierwotny kafel WMS -> `det25-prewms/{i}/{j}.webp` (raz; istniejacy backup NIE jest nadpisywany
-— pulapka §3.10: re-run na juz zderywowanym stanie nie moze utrwalic zlej linii bazowej).
-Lista: `det25/_wms-derived.txt` (i/j, unia po wszystkich przebiegach). Zapis WebP q90 m5 (jak fetcher).
-Rollback: pliki z listy nadpisac z det25-prewms + bake przyrostowy.
+Backup i lista master powstaja dopiero przy promocji stage. Zapis WebP q90 m5 (jak fetcher).
 
 Uzycie:
-  python testdata/maps/derive-det25-from-det05.py --dry                  # sam zasieg + liczby, zero zapisu
-  python testdata/maps/derive-det25-from-det05.py --write                # pelny przebieg PL
-  python testdata/maps/derive-det25-from-det05.py --write --bbox 20.03,49.17,20.11,49.23 --workers 12
+  python testdata/maps/derive-det25-from-det05.py --dry                  # tylko nowe komplety, zero zapisu
+  python testdata/maps/derive-det25-from-det05.py --stage-dir PATH       # nowe kafle obok przyjetej warstwy
 """
 import argparse
 import concurrent.futures as cf
 import math
 import os
-import shutil
 import time
 
 import numpy as np
@@ -41,7 +36,6 @@ from PIL import Image
 
 REPO = r"C:\Repos\MapaTur"
 DET25 = os.path.join(REPO, "dem", "ortho-detail", "tatry", "det25")
-PREWMS = os.path.join(REPO, "dem", "ortho-detail", "tatry", "det25-prewms")
 DET05 = (r"C:\Users\jaqbs\AppData\Local\User Name\com.companyname.mapatur.app"
          r"\Data\dem\ortho-detail\tatry\det05")
 SK_LIST = os.path.join(DET25, "_sk-pilot-added.txt")
@@ -64,44 +58,59 @@ def scan_level(root):
     return out
 
 
-def derive_one(key):
-    i, j = key
-    mos = np.zeros((2560, 2560, 3), np.float32)
-    for di in range(5):
-        for dj in range(5):
-            p = os.path.join(DET05, str(5 * i + di), f"{5 * j + dj}.webp")
-            a = np.asarray(Image.open(p).convert("RGB"), np.float32)
-            if a.shape != (512, 512, 3):
-                return (i, j, f"BAD-SHAPE det05 {5 * i + di}/{5 * j + dj} {a.shape}")
-            mos[dj * 512:(dj + 1) * 512, di * 512:(di + 1) * 512] = a
-    blk = mos.reshape(512, 5, 512, 5, 3)
-    nz = (blk.sum(axis=4) > 0.0).astype(np.float32)          # nodata = czysta czern (§3.14)
-    cnt = nz.sum(axis=(1, 3))                                 # ile niezerowych na blok 5x5
-    s = (blk * nz[..., None]).sum(axis=(1, 3))
-    out = np.zeros((512, 512, 3), np.float32)
-    ok = cnt > 0
-    out[ok] = s[ok] / cnt[ok][..., None]
-    arr = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+def select_scope(parents, children, sk, already_derived):
+    scope = []
+    partial = 0
+    for i, j in sorted(parents - sk - already_derived):
+        n = sum((5 * i + di, 5 * j + dj) in children
+                for di in range(5) for dj in range(5))
+        if n == 25:
+            scope.append((i, j))
+        elif n > 0:
+            partial += 1
+    return scope, partial
 
-    dst = os.path.join(DET25, str(i), f"{j}.webp")
-    bak = os.path.join(PREWMS, str(i), f"{j}.webp")
-    os.makedirs(os.path.dirname(bak), exist_ok=True)
-    if not os.path.exists(bak):
-        shutil.copy2(dst, bak)
-    Image.fromarray(arr, "RGB").save(dst, "WEBP", quality=90, method=5)
-    return (i, j, None)
+
+def derive_one(key, *, det05_dir=DET05, output_dir, tile_pixels=512):
+    i, j = key
+    try:
+        mos = np.zeros((5 * tile_pixels, 5 * tile_pixels, 3), np.float32)
+        for di in range(5):
+            for dj in range(5):
+                p = os.path.join(det05_dir, str(5 * i + di), f"{5 * j + dj}.webp")
+                with Image.open(p) as image:
+                    a = np.asarray(image.convert("RGB"), np.float32)
+                if a.shape != (tile_pixels, tile_pixels, 3):
+                    return (i, j, f"BAD-SHAPE det05 {5 * i + di}/{5 * j + dj} {a.shape}")
+                mos[dj * tile_pixels:(dj + 1) * tile_pixels,
+                    di * tile_pixels:(di + 1) * tile_pixels] = a
+        blk = mos.reshape(tile_pixels, 5, tile_pixels, 5, 3)
+        nz = (blk.sum(axis=4) > 0.0).astype(np.float32)  # nodata = czysta czern (§3.14)
+        cnt = nz.sum(axis=(1, 3))
+        s = (blk * nz[..., None]).sum(axis=(1, 3))
+        out = np.zeros((tile_pixels, tile_pixels, 3), np.float32)
+        ok = cnt > 0
+        out[ok] = s[ok] / cnt[ok][..., None]
+        arr = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+
+        dst = os.path.join(output_dir, str(i), f"{j}.webp")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        temp = dst + ".tmp"
+        Image.fromarray(arr, "RGB").save(temp, "WEBP", quality=90, method=5)
+        os.replace(temp, dst)
+        return (i, j, None)
+    except Exception as exc:
+        return (i, j, str(exc))
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--write", action="store_true")
-    ap.add_argument("--dry", action="store_true")
+    action = ap.add_mutually_exclusive_group(required=True)
+    action.add_argument("--dry", action="store_true")
+    action.add_argument("--stage-dir", help="zapisz nowe kafle obok przyjetej warstwy")
     ap.add_argument("--bbox", help="lonW,latS,lonE,latN — ogranicza zakres (domyslnie caly PL)")
     ap.add_argument("--workers", type=int, default=10)
     args = ap.parse_args()
-    if not (args.write or args.dry):
-        ap.error("podaj --write albo --dry")
-
     t0 = time.time()
     d25 = scan_level(DET25)
     d05 = scan_level(DET05)
@@ -112,42 +121,43 @@ def main():
             sk.add((int(a), int(b)))
     print(f"det25 {len(d25)} kafli, det05(AppData) {len(d05)}, lista SK {len(sk)}")
 
-    scope = []
-    part = 0
-    for (i, j) in sorted(d25 - sk):
-        n = sum(1 for di in range(5) for dj in range(5) if (5 * i + di, 5 * j + dj) in d05)
-        if n == 25:
-            scope.append((i, j))
-        elif n > 0:
-            part += 1
+    prev = set()
+    if os.path.exists(OUT_LIST):
+        with open(OUT_LIST, encoding="utf-8") as f:
+            prev = {tuple(map(int, ln.strip().split("/"))) for ln in f if ln.strip()}
+    scope, part = select_scope(d25, d05, sk, prev)
     if args.bbox:
         w, s, e, n_ = map(float, args.bbox.split(","))
         i0, i1 = int((w - GRID_LON0) / DLON), int((e - GRID_LON0) / DLON)
         j0, j1 = int((GRID_LAT0 - n_) / DLAT), int((GRID_LAT0 - s) / DLAT)
         scope = [(i, j) for (i, j) in scope if i0 <= i <= i1 and j0 <= j <= j1]
-    print(f"zakres: {len(scope)} kafli PL z kompletem 25/25 (czesciowych pominietych: {part})")
+    print(f"zakres: {len(scope)} nowych kafli PL z kompletem 25/25 (czesciowych pominietych: {part})")
     if args.dry or not scope:
         return
 
     done, errs = 0, []
+    output_dir = os.path.realpath(args.stage_dir)
+    if output_dir in {os.path.realpath(DET25), os.path.realpath(DET05),
+                      os.path.realpath(os.path.join(REPO, "dem", "ortho-detail", "tatry", "det25-prewms"))}:
+        ap.error("--stage-dir musi byc odrebnym katalogiem")
     with cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
-        for (i, j, err) in ex.map(derive_one, scope, chunksize=16):
+        for (i, j, err) in ex.map(lambda key: derive_one(key, output_dir=output_dir), scope):
             if err:
                 errs.append((i, j, err))
             done += 1
             if done % 1000 == 0:
                 print(f"  {done}/{len(scope)}  {time.time() - t0:.0f}s", flush=True)
-    prev = set()
-    if os.path.exists(OUT_LIST):
-        with open(OUT_LIST, encoding="utf-8") as f:
-            prev = {ln.strip() for ln in f if ln.strip()}
-    prev |= {f"{i}/{j}" for (i, j) in scope}
-    with open(OUT_LIST, "w", encoding="utf-8") as f:
-        for k in sorted(prev, key=lambda s_: (int(s_.split("/")[0]), int(s_.split("/")[1]))):
-            f.write(k + "\n")
-    print(f"DONE {done} kafli w {time.time() - t0:.0f}s; bledy: {len(errs)}; lista: {OUT_LIST}")
+    successful = set(scope) - {(i, j) for i, j, _ in errs}
+    out_list = os.path.join(output_dir, "_wms-derived-pending.txt")
+    os.makedirs(os.path.dirname(out_list), exist_ok=True)
+    with open(out_list, "w", encoding="utf-8") as f:
+        for i, j in sorted(successful):
+            f.write(f"{i}/{j}\n")
+    print(f"DONE {len(successful)}/{done} kafli w {time.time() - t0:.0f}s; bledy: {len(errs)}; lista: {out_list}")
     for e in errs[:20]:
         print("  ", e)
+    if errs:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

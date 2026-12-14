@@ -27,10 +27,11 @@ wypalone cienie 2021 (spójne z bliskim pierścieniem 5 cm).
 
 ## Następne kroki (kolejność bez zmian, nic pilnego)
 
-1. **Fetch det05 regionu C** (§0-A: wybór rocznika!) → ponowny `derive-det25-from-det05.py --write`
-   (idempotentny: przeliczy tylko nowe komplety 25/25) → szew przesuwa się/znika + naloty WMS
-   poza dzisiejszym pokryciem też się naprawią.
-2. Deshadow R4 (kiedy wróci) → re-derywacja det25 jedną komendą naprawi cienie 2021 na OBU poziomach.
+1. **Fetch det05 regionu C** (§0-A: wybór rocznika!) → staged derywacja i kontrola z §18
+   `TILE-PRODUCTION.md` (stare `--write` usunięto 2026-12-14). Nowe komplety 25/25 są liczone
+   bez ruszania już odebranych kafli. Stage 2026-12-14 wykazał białe braki źródła i skoki tonu,
+   więc nie został podmieniony ani przepieczony.
+2. Deshadow R4 (kiedy wróci) → re-derywacja det25 po QA naprawi cienie 2021 na obu poziomach.
 3. Merge gałęzi do main = razem z resztą commitów worktree (taski #8/#9 mają własne otwarte
    werdykty — nie mergować wybiórczo bez decyzji usera).
 
