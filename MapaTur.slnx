@@ -9,6 +9,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MapaTur.Application.Tests/MapaTur.Application.Tests.csproj" />
+    <Project Path="tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj" />
     <Project Path="tests/MapaTur.Climbing.Tests/MapaTur.Climbing.Tests.csproj" />
     <Project Path="tests/MapaTur.Domain.Tests/MapaTur.Domain.Tests.csproj" />
     <Project Path="tests/MapaTur.Infrastructure.Tests/MapaTur.Infrastructure.Tests.csproj" />

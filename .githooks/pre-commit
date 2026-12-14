@@ -1,0 +1,29 @@
+#!/bin/sh
+# MapaTur pre-commit gate - layer 2 of the verification pipeline (docs/VERIFY-PIPELINE.md).
+# A commit goes through only when a PASS verdict exists for EXACTLY the tree being committed:
+#   <git-common-dir>/verify/<git write-tree>.json  with  "status": "PASS"
+# Applies to every author (Claude, Codex, human). `git write-tree` honours GIT_INDEX_FILE, so
+# `git commit <pathspec>` and `git commit -a` are judged on the tree git will really commit.
+# Docs-only changes (tier T0) self-issue the token here via verify.ps1 -Action auto-t0 (secret scan only).
+tree=$(git write-tree 2>/dev/null) || { echo "pre-commit: git write-tree failed (unmerged entries?)" >&2; exit 1; }
+vdir="$(git rev-parse --path-format=absolute --git-common-dir)/verify"
+tok="$vdir/$tree.json"
+has_pass() { [ -f "$tok" ] && grep -qE '"status":[[:space:]]*"PASS"' "$tok"; }
+has_pass && exit 0
+
+top=$(git rev-parse --show-toplevel)
+ps=$(command -v pwsh 2>/dev/null || command -v powershell 2>/dev/null)
+if [ -n "$ps" ] && [ -f "$top/verify.ps1" ]; then
+    "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$top/verify.ps1" -Action auto-t0 >/dev/null
+    has_pass && exit 0
+fi
+
+cat >&2 <<MSG
+pre-commit: BRAK werdyktu PASS dla stagowanego drzewa $tree
+  oczekiwany token: $tok
+  Claude:        skill /verify  (check -> przeglad adwersarialny -> finalize), potem git commit
+  Codex/czlowiek: .\verify.ps1 -Action check  ->  przeglad  ->  .\verify.ps1 -Action finalize -Reviewer <codex|human> [-Findings <json>]
+  T0 (tylko docs/handoff) przechodzi automatycznie, gdy skan sekretow jest czysty.
+  Pelny protokol i diagram: docs/VERIFY-PIPELINE.md
+MSG
+exit 1

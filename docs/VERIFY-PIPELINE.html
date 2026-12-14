@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verify Pipeline Flow</title>
+<style>
+  /* One screen: the diagram is the whole page, scaled to fit the viewport height. Single light look by choice. */
+  :root { color-scheme: light; }
+  html, body { height: 100%; }
+  body { margin: 0; background: #f8f7f3; color: #1f2420; }
+  .wrap { box-sizing: border-box; height: 100%; padding-block: 8px; padding-inline: 16px; display: flex; align-items: center; justify-content: center; }
+  svg { width: 100%; height: auto; max-height: calc(100vh - 16px); max-width: 100%; display: block; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-labelledby="t d" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="t">Verify pipeline flow (MapaTur)</title>
+  <desc id="d">Staged change gets a tree hash, is classified into tier T0/T1/T2, passes the deterministic gate, the blind adversarial review with refuters, receives a PASS token, and the git hooks let the commit through; failures loop back at most twice.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9 z" fill="#6b716c"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1600" height="900" fill="#f8f7f3"/>
+
+  <!-- header -->
+  <text x="40" y="48" font-size="26" font-weight="600" fill="#1f2420">Verify pipeline · no commit without a verdict for the exact staged tree</text>
+  <text x="40" y="84" font-size="12" letter-spacing="1.5" fill="#6b716c">STAGE</text>
+  <text x="820" y="84" font-size="12" letter-spacing="1.5" fill="#6b716c">LAYER 0 · DETERMINISTIC GATE</text>
+  <text x="1080" y="84" font-size="12" letter-spacing="1.5" fill="#6b716c">LAYER 1 · BLIND ADVERSARIAL REVIEW</text>
+  <text x="740" y="492" font-size="12" letter-spacing="1.5" fill="#6b716c">LAYER 2 · HARD GATES</text>
+
+  <!-- T0 bypass: classify -> PASS token, around the top -->
+  <path d="M660 175 L660 125 L1580 125 L1580 560 L1545 560" fill="none" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="1000" y="115" font-size="13" fill="#4b524d" text-anchor="middle">T0 · docs only: secret scan, token issued directly</text>
+
+  <!-- row 1 -->
+  <g>
+    <rect x="40" y="175" width="200" height="110" rx="10" fill="#e4e1d8" stroke="#8d8a80" stroke-width="1.5"/>
+    <text x="140" y="207" font-size="17" font-weight="600" fill="#1f2420" text-anchor="middle">git add</text>
+    <text x="140" y="233" font-size="14" fill="#3f463f" text-anchor="middle">stage exactly what</text>
+    <text x="140" y="253" font-size="14" fill="#3f463f" text-anchor="middle">will be committed</text>
+  </g>
+  <line x1="240" y1="230" x2="295" y2="230" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <g>
+    <rect x="300" y="175" width="200" height="110" rx="10" fill="#e4e1d8" stroke="#8d8a80" stroke-width="1.5"/>
+    <text x="400" y="207" font-size="17" font-weight="600" fill="#1f2420" text-anchor="middle">tree = git write-tree</text>
+    <text x="400" y="233" font-size="14" fill="#3f463f" text-anchor="middle">hash of the staged</text>
+    <text x="400" y="253" font-size="14" fill="#3f463f" text-anchor="middle">content, nothing else</text>
+  </g>
+  <line x1="500" y1="230" x2="555" y2="230" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <g>
+    <rect x="560" y="175" width="200" height="110" rx="10" fill="#e4e1d8" stroke="#8d8a80" stroke-width="1.5"/>
+    <text x="660" y="207" font-size="17" font-weight="600" fill="#1f2420" text-anchor="middle">classify tier</text>
+    <text x="660" y="233" font-size="14" fill="#3f463f" text-anchor="middle">.verify.json</text>
+    <text x="660" y="253" font-size="14" fill="#3f463f" text-anchor="middle">T0 docs · T1 small · T2 protected</text>
+  </g>
+  <line x1="760" y1="230" x2="815" y2="230" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="788" y="165" font-size="13" fill="#4b524d" text-anchor="middle">T1 / T2</text>
+  <g>
+    <rect x="820" y="175" width="200" height="110" rx="10" fill="#e4e1d8" stroke="#8d8a80" stroke-width="1.5"/>
+    <text x="920" y="207" font-size="17" font-weight="600" fill="#1f2420" text-anchor="middle">deterministic gate</text>
+    <text x="920" y="233" font-size="14" fill="#3f463f" text-anchor="middle">build core libs</text>
+    <text x="920" y="253" font-size="14" fill="#3f463f" text-anchor="middle">dotnet format · mapped tests</text>
+    <text x="920" y="273" font-size="14" fill="#3f463f" text-anchor="middle">secret scan</text>
+  </g>
+  <line x1="1020" y1="230" x2="1075" y2="230" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="1048" y="165" font-size="13" fill="#4b524d" text-anchor="middle">green</text>
+  <g>
+    <rect x="1080" y="175" width="200" height="110" rx="10" fill="#d9d3f1" stroke="#7f77dd" stroke-width="1.5"/>
+    <text x="1180" y="207" font-size="17" font-weight="600" fill="#26215c" text-anchor="middle">blind reviewers</text>
+    <text x="1180" y="233" font-size="14" fill="#3c3489" text-anchor="middle">see diff + intent only</text>
+    <text x="1180" y="253" font-size="14" fill="#3c3489" text-anchor="middle">correctness · intent · tests</text>
+    <text x="1180" y="273" font-size="14" fill="#3c3489" text-anchor="middle">rules · design (T2)</text>
+  </g>
+  <line x1="1280" y1="230" x2="1335" y2="230" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="1308" y="165" font-size="13" fill="#4b524d" text-anchor="middle">findings</text>
+  <g>
+    <rect x="1340" y="175" width="200" height="110" rx="10" fill="#d9d3f1" stroke="#7f77dd" stroke-width="1.5"/>
+    <text x="1440" y="207" font-size="17" font-weight="600" fill="#26215c" text-anchor="middle">one refuter per finding</text>
+    <text x="1440" y="233" font-size="14" fill="#3c3489" text-anchor="middle">main model, tries to disprove</text>
+    <text x="1440" y="253" font-size="14" fill="#3c3489" text-anchor="middle">default = refuted</text>
+    <text x="1440" y="273" font-size="14" fill="#3c3489" text-anchor="middle">only CONFIRMED blocks</text>
+  </g>
+
+  <!-- fail bus: gate fail + confirmed findings -> fix -->
+  <path d="M900 285 L900 440 L220 440 L220 500" fill="none" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <path d="M1400 285 L1400 440" fill="none" stroke="#6b716c" stroke-width="2"/>
+  <text x="912" y="330" font-size="13" fill="#4b524d">fail</text>
+  <text x="1388" y="330" font-size="13" fill="#4b524d" text-anchor="end">confirmed, severity ≥ medium</text>
+
+  <!-- refuter -> PASS token -->
+  <line x1="1480" y1="285" x2="1480" y2="500" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="1468" y="472" font-size="13" fill="#4b524d" text-anchor="end">nothing confirmed</text>
+
+  <!-- fix -> new tree (dotted, back to write-tree) -->
+  <path d="M100 505 L100 380 L400 380 L400 290" fill="none" stroke="#6b716c" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+  <text x="250" y="372" font-size="13" fill="#4b524d" text-anchor="middle">new tree, verdict starts over</text>
+
+  <!-- row 2 -->
+  <g>
+    <rect x="40" y="505" width="260" height="110" rx="10" fill="#d9d3f1" stroke="#7f77dd" stroke-width="1.5"/>
+    <text x="170" y="537" font-size="17" font-weight="600" fill="#26215c" text-anchor="middle">fix, git add</text>
+    <text x="170" y="563" font-size="14" fill="#3c3489" text-anchor="middle">only the confirmed findings</text>
+    <text x="170" y="583" font-size="14" fill="#3c3489" text-anchor="middle">max 2 review iterations</text>
+  </g>
+  <g>
+    <rect x="440" y="505" width="200" height="110" rx="10" fill="#c6e9da" stroke="#1d9e75" stroke-width="1.5"/>
+    <text x="540" y="537" font-size="17" font-weight="600" fill="#04342c" text-anchor="middle">commit</text>
+    <text x="540" y="563" font-size="14" fill="#085041" text-anchor="middle">then human spot check</text>
+    <text x="540" y="583" font-size="14" fill="#085041" text-anchor="middle">of the report card</text>
+    <text x="540" y="603" font-size="14" fill="#085041" text-anchor="middle">visual acceptance stays manual</text>
+  </g>
+  <line x1="740" y1="560" x2="645" y2="560" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="692" y="548" font-size="13" fill="#4b524d" text-anchor="middle">clean</text>
+  <g>
+    <rect x="740" y="505" width="200" height="110" rx="10" fill="#f6dfb9" stroke="#ba7517" stroke-width="1.5"/>
+    <text x="840" y="537" font-size="17" font-weight="600" fill="#412402" text-anchor="middle">commit-msg hook</text>
+    <text x="840" y="563" font-size="14" fill="#633806" text-anchor="middle">AI trailer in</text>
+    <text x="840" y="583" font-size="14" fill="#633806" text-anchor="middle">the message?</text>
+  </g>
+  <line x1="1040" y1="560" x2="945" y2="560" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="992" y="548" font-size="13" fill="#4b524d" text-anchor="middle">token OK</text>
+  <g>
+    <rect x="1040" y="505" width="200" height="110" rx="10" fill="#f6dfb9" stroke="#ba7517" stroke-width="1.5"/>
+    <text x="1140" y="537" font-size="17" font-weight="600" fill="#412402" text-anchor="middle">pre-commit hook</text>
+    <text x="1140" y="563" font-size="14" fill="#633806" text-anchor="middle">PASS token for</text>
+    <text x="1140" y="583" font-size="14" fill="#633806" text-anchor="middle">THIS tree hash?</text>
+  </g>
+  <line x1="1340" y1="560" x2="1245" y2="560" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <g>
+    <rect x="1340" y="505" width="200" height="110" rx="10" fill="#e4e1d8" stroke="#8d8a80" stroke-width="1.5"/>
+    <text x="1440" y="537" font-size="17" font-weight="600" fill="#1f2420" text-anchor="middle">PASS token</text>
+    <text x="1440" y="563" font-size="14" fill="#3f463f" text-anchor="middle">.git/verify/&lt;tree&gt;.json</text>
+    <text x="1440" y="583" font-size="14" fill="#3f463f" text-anchor="middle">+ report card .md</text>
+  </g>
+
+  <!-- row 3 -->
+  <line x1="170" y1="615" x2="170" y2="750" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="182" y="690" font-size="13" fill="#4b524d">after the 2nd FAIL</text>
+  <g>
+    <rect x="40" y="755" width="260" height="70" rx="10" fill="#f8caca" stroke="#a32d2d" stroke-width="1.5"/>
+    <text x="170" y="784" font-size="15" font-weight="600" fill="#501313" text-anchor="middle">STOP, report to the user</text>
+    <text x="170" y="806" font-size="13" fill="#791f1f" text-anchor="middle">no commit, no third attempt</text>
+  </g>
+  <line x1="840" y1="615" x2="840" y2="750" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="852" y="690" font-size="13" fill="#4b524d">AI trailer</text>
+  <line x1="1140" y1="615" x2="1140" y2="750" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="1152" y="690" font-size="13" fill="#4b524d">no token</text>
+  <g>
+    <rect x="790" y="755" width="400" height="70" rx="10" fill="#f8caca" stroke="#a32d2d" stroke-width="1.5"/>
+    <text x="990" y="784" font-size="15" font-weight="600" fill="#501313" text-anchor="middle">commit rejected</text>
+    <text x="990" y="806" font-size="13" fill="#791f1f" text-anchor="middle">same rule for Claude, Codex and a human</text>
+  </g>
+  <path d="M1300 755 L1300 700 L1200 700 L1200 620" fill="none" stroke="#6b716c" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+  <g>
+    <rect x="1240" y="755" width="320" height="70" rx="10" fill="#f6dfb9" stroke="#ba7517" stroke-width="1.5"/>
+    <text x="1400" y="784" font-size="15" font-weight="600" fill="#412402" text-anchor="middle">Claude guard · PreToolUse hook</text>
+    <text x="1400" y="806" font-size="13" fill="#633806" text-anchor="middle">blocks --no-verify, -a, AI trailers, missing token</text>
+  </g>
+
+  <!-- legend -->
+  <rect x="40" y="858" width="14" height="14" rx="3" fill="#e4e1d8" stroke="#8d8a80"/>
+  <text x="62" y="870" font-size="13" fill="#4b524d">machine, no LLM</text>
+  <rect x="200" y="858" width="14" height="14" rx="3" fill="#d9d3f1" stroke="#7f77dd"/>
+  <text x="222" y="870" font-size="13" fill="#4b524d">LLM agents (workflow verify)</text>
+  <rect x="440" y="858" width="14" height="14" rx="3" fill="#f6dfb9" stroke="#ba7517"/>
+  <text x="462" y="870" font-size="13" fill="#4b524d">hard gates</text>
+  <rect x="560" y="858" width="14" height="14" rx="3" fill="#c6e9da" stroke="#1d9e75"/>
+  <text x="582" y="870" font-size="13" fill="#4b524d">human</text>
+  <rect x="650" y="858" width="14" height="14" rx="3" fill="#f8caca" stroke="#a32d2d"/>
+  <text x="672" y="870" font-size="13" fill="#4b524d">stop / rejected</text>
+  <text x="1560" y="870" font-size="13" fill="#6b716c" text-anchor="end">MapaTur pilot · 2026-10-07 · details: docs/VERIFY-PIPELINE.md</text>
+</svg>
+</div>
+</body>
+</html>

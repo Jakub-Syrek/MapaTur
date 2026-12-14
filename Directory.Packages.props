@@ -49,5 +49,7 @@
     <PackageVersion Include="FsCheck.Xunit" Version="3.1.0" />
     <PackageVersion Include="coverlet.collector" Version="6.0.4" />
     <PackageVersion Include="coverlet.msbuild" Version="6.0.4" />
+    <!-- Architecture tests (tests/MapaTur.Architecture.Tests): dependency direction + port/adapter convention. -->
+    <PackageVersion Include="NetArchTest.Rules" Version="1.3.2" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,176 @@
+{
+  "$comment": "Configuration of the pre-commit verification pipeline (verify.ps1, .githooks/pre-commit, workflow verify). Full description and stage diagram: docs/VERIFY-PIPELINE.md. Paths are repo-relative prefixes; '*.ext' matches by extension; a trailing '/' means directory prefix.",
+  "$docsOnlyComment": "T0 = secret scan only, PASS self-issued. neverDocsOnly wins over docsOnly: anything under src/, tests/, tools/, scripts/, CI, the gate's own files, and ANY executable/code extension (*.ps1 *.py *.sh *.js *.cs *.csproj *.props *.yml) is code wherever it lives. dev/ and testdata/ scripts are therefore T1; their .txt/.md/.png notes stay T0.",
+  "docsOnly": [
+    "*.md",
+    "*.txt",
+    "*.png",
+    "*.jpg",
+    "*.webp",
+    "*.svg",
+    "*.html",
+    "docs/",
+    ".claude/skills/",
+    "LICENSE",
+    ".gitattributes",
+    ".gitignore"
+  ],
+  "neverDocsOnly": [
+    "src/",
+    "tests/",
+    "tools/",
+    "scripts/",
+    ".github/",
+    ".githooks/",
+    ".claude/workflows/",
+    "verify.ps1",
+    ".verify.json",
+    ".editorconfig",
+    "Directory.Build.props",
+    "Directory.Packages.props",
+    "CodeMetricsConfig.txt",
+    "global.json",
+    ".claude/skills/verify/",
+    "*.ps1",
+    "*.py",
+    "*.sh",
+    "*.js",
+    "*.cs",
+    "*.csproj",
+    "*.props",
+    "*.yml",
+    "*.yaml"
+  ],
+  "t1MaxChangedLines": 150,
+  "fullSuiteWhenProjectsTouched": 3,
+  "maxParameters": 6,
+  "$analyzerBaselineComment": "Ratchet for code-metric rules kept as warnings (WarningsNotAsErrors in Directory.Build.props). verify.ps1 builds the core libs with --no-incremental, counts unique warnings per rule and fails when a count exceeds its baseline. Measured 2026-10-08: CA1502 complexity>20 = 15 (14 Application, 1 Infrastructure), CA1506 coupling = 1 (PackageInstaller.InstallAsync). The baseline may only go down.",
+  "analyzerBaseline": {
+    "CA1502": 15,
+    "CA1506": 1
+  },
+  "protected": [
+    {
+      "name": "verify-gate",
+      "paths": [
+        ".githooks/",
+        ".claude/workflows/",
+        "verify.ps1",
+        ".verify.json",
+        ".github/workflows/",
+        ".editorconfig",
+        "Directory.Build.props",
+        "Directory.Packages.props",
+        "CodeMetricsConfig.txt",
+        ".claude/skills/verify/"
+      ]
+    },
+    {
+      "name": "renderer-light-shadow-shaders",
+      "paths": [
+        "src/MapaTur.App/Services/Terrain3D",
+        "src/MapaTur.App/Views/Terrain3DView"
+      ]
+    },
+    {
+      "name": "streaming-lod-cache",
+      "paths": [
+        "src/MapaTur.Application/Terrain/",
+        "src/MapaTur.Infrastructure/Terrain/",
+        "src/MapaTur.Domain/Terrain/"
+      ]
+    },
+    {
+      "name": "terrain-pipeline-bake",
+      "paths": [
+        "src/MapaTur.OrthoBake/",
+        "src/MapaTur.RockBake/",
+        "tools/PackageBaker/",
+        "scripts/"
+      ]
+    },
+    {
+      "name": "appdata-formats",
+      "paths": [
+        "src/MapaTur.Application/Packaging/",
+        "src/MapaTur.Infrastructure/Packaging/",
+        "src/MapaTur.App/Services/MapCoverageClipper.cs"
+      ]
+    }
+  ],
+  "build": [
+    "src/MapaTur.Domain/MapaTur.Domain.csproj",
+    "src/MapaTur.Application/MapaTur.Application.csproj",
+    "src/MapaTur.Infrastructure/MapaTur.Infrastructure.csproj",
+    "src/MapaTur.Routing/MapaTur.Routing.csproj"
+  ],
+  "format": [
+    "src/MapaTur.Domain/MapaTur.Domain.csproj",
+    "src/MapaTur.Application/MapaTur.Application.csproj",
+    "src/MapaTur.Infrastructure/MapaTur.Infrastructure.csproj",
+    "src/MapaTur.Routing/MapaTur.Routing.csproj"
+  ],
+  "testMap": {
+    "src/MapaTur.Domain/": [
+      "tests/MapaTur.Domain.Tests/MapaTur.Domain.Tests.csproj",
+      "tests/MapaTur.Application.Tests/MapaTur.Application.Tests.csproj",
+      "tests/MapaTur.Infrastructure.Tests/MapaTur.Infrastructure.Tests.csproj",
+      "tests/MapaTur.Routing.Tests/MapaTur.Routing.Tests.csproj",
+      "tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ],
+    "src/MapaTur.Application/": [
+      "tests/MapaTur.Application.Tests/MapaTur.Application.Tests.csproj",
+      "tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ],
+    "src/MapaTur.Infrastructure/": [
+      "tests/MapaTur.Infrastructure.Tests/MapaTur.Infrastructure.Tests.csproj",
+      "tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ],
+    "src/MapaTur.Routing/": [
+      "tests/MapaTur.Routing.Tests/MapaTur.Routing.Tests.csproj",
+      "tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ],
+    "src/MapaTur.Climbing/": [
+      "tests/MapaTur.Climbing.Tests/MapaTur.Climbing.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ],
+    "src/MapaTur.App/": [
+      "tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ],
+    "src/MapaTur.OrthoBake/": [
+      "tests/MapaTur.Application.Tests/MapaTur.Application.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ],
+    "tools/PackageBaker/": [
+      "tests/MapaTur.Application.Tests/MapaTur.Application.Tests.csproj",
+      "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+    ]
+  },
+  "allTests": [
+    "tests/MapaTur.Domain.Tests/MapaTur.Domain.Tests.csproj",
+    "tests/MapaTur.Application.Tests/MapaTur.Application.Tests.csproj",
+    "tests/MapaTur.Infrastructure.Tests/MapaTur.Infrastructure.Tests.csproj",
+    "tests/MapaTur.Routing.Tests/MapaTur.Routing.Tests.csproj",
+    "tests/MapaTur.Climbing.Tests/MapaTur.Climbing.Tests.csproj",
+    "tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj",
+    "tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj"
+  ],
+  "secretPatterns": [
+    "sk-ant-[A-Za-z0-9_-]{16,}",
+    "AKIA[0-9A-Z]{16}",
+    "gh[pousr]_[A-Za-z0-9]{20,}",
+    "-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----",
+    "(?i)(api[_-]?key|secret|token|passw(or)?d|pwd)\\s*[=:]\\s*[\"'][^\"']{8,}[\"']",
+    "(?i)(keystore|signing)[a-z_]*pass[a-z_]*\\s*[=:]\\s*\\S{4,}"
+  ],
+  "unverifiable": [
+    "Visual quality and frame pacing in the compiled MapaTur.App.exe on AppData data (ZASADY 1-3, 15): only the user can accept. This pipeline never runs the app.",
+    "Before/after measurements on two scenes (east: Rysy; west: Chocholowska) for any light/shadow/colour change (CLAUDE.md protocol): the author must do them in the app, under APP-LOCK, and report numbers.",
+    "Shared AppData tile/index formats (.opk, coverage, indexes): a format change must be announced in C:\\Repos\\MAPATUR-AGENT-COMMS.md and ACKed by the other agent."
+  ]
+}

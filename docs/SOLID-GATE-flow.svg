@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-labelledby="t d" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="t">SOLID, enforced: how a change flows into a commit</title>
+  <desc id="d">Left: each SOLID principle mapped to the concrete check that can fail the build or block the commit. Right: the flow of a change from the design note through code, the deterministic gate, the blind design review, the refuter, to PASS or FAIL.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9 z" fill="#6b716c"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1600" height="900" fill="#f8f7f3"/>
+
+  <text x="40" y="54" font-size="30" font-weight="600" fill="#1f2420">SOLID, enforced: how a change flows into a commit</text>
+  <text x="40" y="84" font-size="15" fill="#5d655f">MapaTur pre-commit pipeline · every principle becomes a check that can fail the build or block the commit · the agent cannot argue with it</text>
+
+  <!-- LEFT: principle -> check -->
+  <text x="40" y="128" font-size="12" letter-spacing="1.5" fill="#6b716c">SOLID → WHAT THE GATE ACTUALLY CHECKS</text>
+
+  <rect x="40" y="150" width="70" height="70" rx="10" fill="#1f6f5a"/>
+  <text x="75" y="200" font-size="40" font-weight="700" fill="#ffffff" text-anchor="middle">S</text>
+  <text x="130" y="172" font-size="17" font-weight="600" fill="#1f2420">Single responsibility</text>
+  <text x="130" y="195" font-size="14" fill="#3f463f">one reason to change: a class answers to one actor,</text>
+  <text x="130" y="214" font-size="14" fill="#3f463f">one kind of decision; it is about reasons, not about size</text>
+  <text x="130" y="237" font-size="13" fill="#6b716c">gate: a type gaining a 2nd responsibility in the diff;</text>
+  <text x="130" y="256" font-size="13" fill="#6b716c">complexity / coupling thresholds are only tripwires</text>
+
+  <rect x="40" y="290" width="70" height="70" rx="10" fill="#534ab7"/>
+  <text x="75" y="340" font-size="40" font-weight="700" fill="#ffffff" text-anchor="middle">O</text>
+  <text x="130" y="312" font-size="17" font-weight="600" fill="#1f2420">Open / closed</text>
+  <text x="130" y="335" font-size="14" fill="#3f463f">extend by adding code, not by editing code that works;</text>
+  <text x="130" y="354" font-size="14" fill="#3f463f">new behaviour enters through an extension point</text>
+  <text x="130" y="377" font-size="13" fill="#6b716c">gate: a new case in an old switch where a port exists = defect;</text>
+  <text x="130" y="396" font-size="13" fill="#6b716c">new provider = new class + one registration</text>
+
+  <rect x="40" y="430" width="70" height="70" rx="10" fill="#993c1d"/>
+  <text x="75" y="480" font-size="40" font-weight="700" fill="#ffffff" text-anchor="middle">L</text>
+  <text x="130" y="452" font-size="17" font-weight="600" fill="#1f2420">Liskov substitution</text>
+  <text x="130" y="475" font-size="14" fill="#3f463f">a subtype must work wherever its base type is expected,</text>
+  <text x="130" y="494" font-size="14" fill="#3f463f">same contract: no stricter inputs, no weaker promises</text>
+  <text x="130" y="517" font-size="13" fill="#6b716c">gate: an override that throws NotSupported, narrows input</text>
+  <text x="130" y="536" font-size="13" fill="#6b716c">or quietly skips part of the contract = defect</text>
+
+  <rect x="40" y="570" width="70" height="70" rx="10" fill="#185fa5"/>
+  <text x="75" y="620" font-size="40" font-weight="700" fill="#ffffff" text-anchor="middle">I</text>
+  <text x="130" y="592" font-size="17" font-weight="600" fill="#1f2420">Interface segregation</text>
+  <text x="130" y="615" font-size="14" fill="#3f463f">clients depend only on what they use: several small,</text>
+  <text x="130" y="634" font-size="14" fill="#3f463f">role-shaped interfaces instead of one fat one</text>
+  <text x="130" y="657" font-size="13" fill="#6b716c">gate: a port member only one adapter needs = defect;</text>
+  <text x="130" y="676" font-size="13" fill="#6b716c">every implementation must need every member</text>
+
+  <rect x="40" y="710" width="70" height="70" rx="10" fill="#854f0b"/>
+  <text x="75" y="760" font-size="40" font-weight="700" fill="#ffffff" text-anchor="middle">D</text>
+  <text x="130" y="732" font-size="17" font-weight="600" fill="#1f2420">Dependency inversion</text>
+  <text x="130" y="755" font-size="14" fill="#3f463f">policy does not depend on detail: both depend on</text>
+  <text x="130" y="774" font-size="14" fill="#3f463f">abstractions, and the policy side owns them</text>
+  <text x="130" y="797" font-size="13" fill="#6b716c">gate: architecture tests; ports in Application, adapters</text>
+  <text x="130" y="816" font-size="13" fill="#6b716c">in Infrastructure; Domain never references IO or frameworks</text>
+
+  <!-- divider -->
+  <line x1="548" y1="150" x2="548" y2="830" stroke="#d9d7cf" stroke-width="1.5"/>
+
+  <!-- RIGHT: flow -->
+  <text x="580" y="128" font-size="12" letter-spacing="1.5" fill="#6b716c">HOW A CHANGE FLOWS</text>
+
+  <g>
+    <rect x="580" y="150" width="980" height="92" rx="10" fill="#e4e1d8" stroke="#8d8a80" stroke-width="1.5"/>
+    <text x="600" y="180" font-size="18" font-weight="600" fill="#1f2420">1 · Design note before code</text>
+    <text x="600" y="204" font-size="15" fill="#3f463f">three sentences in the intent: which abstraction grows, through which extension point, which way the dependencies point</text>
+    <text x="600" y="226" font-size="15" fill="#3f463f">most SOLID violations are decided here, not in review</text>
+  </g>
+  <line x1="1070" y1="242" x2="1070" y2="264" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g>
+    <rect x="580" y="270" width="980" height="92" rx="10" fill="#e4e1d8" stroke="#8d8a80" stroke-width="1.5"/>
+    <text x="600" y="300" font-size="18" font-weight="600" fill="#1f2420">2 · Code, then git add</text>
+    <text x="600" y="324" font-size="15" fill="#3f463f">the agent writes the change; git write-tree hashes exactly what is staged and every verdict below is bound to that hash</text>
+    <text x="600" y="346" font-size="15" fill="#3f463f">one byte changed after the review = verdict void</text>
+  </g>
+  <line x1="1070" y1="362" x2="1070" y2="384" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g>
+    <rect x="580" y="390" width="980" height="92" rx="10" fill="#f6dfb9" stroke="#ba7517" stroke-width="1.5"/>
+    <text x="600" y="420" font-size="18" font-weight="600" fill="#412402">3 · Deterministic gate, no opinions</text>
+    <text x="600" y="444" font-size="15" fill="#633806">build + format + mapped tests · architecture tests (dependency direction, ports, legacy allowlist)</text>
+    <text x="600" y="466" font-size="15" fill="#633806">code-metric rules as errors, ratchet for legacy counts · parameter count on new signatures · secret scan</text>
+  </g>
+  <line x1="1070" y1="482" x2="1070" y2="504" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g>
+    <rect x="580" y="510" width="980" height="92" rx="10" fill="#d9d3f1" stroke="#7f77dd" stroke-width="1.5"/>
+    <text x="600" y="540" font-size="18" font-weight="600" fill="#26215c">4 · Blind design review (lens: design)</text>
+    <text x="600" y="564" font-size="15" fill="#3c3489">sees only the diff and the design note, never the author's reasoning · a finding = principle + symptom in the diff</text>
+    <text x="600" y="586" font-size="15" fill="#3c3489">+ quoted evidence + the cheaper fix · "consider an interface" without a second implementation is not a finding</text>
+  </g>
+  <line x1="1070" y1="602" x2="1070" y2="624" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g>
+    <rect x="580" y="630" width="980" height="92" rx="10" fill="#d9d3f1" stroke="#7f77dd" stroke-width="1.5"/>
+    <text x="600" y="660" font-size="18" font-weight="600" fill="#26215c">5 · Refuter, one per finding, strongest model</text>
+    <text x="600" y="684" font-size="15" fill="#3c3489">tries to prove the finding wrong · rejects anything that pre-dates the diff (git show HEAD:file)</text>
+    <text x="600" y="706" font-size="15" fill="#3c3489">rejects abstractions with one implementation · only what survives can block</text>
+  </g>
+  <line x1="815" y1="722" x2="815" y2="744" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="1325" y1="722" x2="1325" y2="744" stroke="#6b716c" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g>
+    <rect x="580" y="750" width="470" height="80" rx="10" fill="#c6e9da" stroke="#1d9e75" stroke-width="1.5"/>
+    <text x="815" y="781" font-size="18" font-weight="600" fill="#04342c" text-anchor="middle">PASS → token for this tree → commit</text>
+    <text x="815" y="808" font-size="14" fill="#085041" text-anchor="middle">human reads a one-page report card; visual acceptance stays manual</text>
+  </g>
+  <g>
+    <rect x="1090" y="750" width="470" height="80" rx="10" fill="#f8caca" stroke="#a32d2d" stroke-width="1.5"/>
+    <text x="1325" y="781" font-size="18" font-weight="600" fill="#501313" text-anchor="middle">FAIL → fix only what was confirmed</text>
+    <text x="1325" y="808" font-size="14" fill="#791f1f" text-anchor="middle">new hash, review again · two rounds max, then STOP and report</text>
+  </g>
+
+  <text x="40" y="872" font-size="13" fill="#6b716c">Stack: git write-tree · PowerShell 7 + .NET 10 SDK (dotnet build / format / test, Roslyn analyzers, NetArchTest) · Claude Code hooks + Workflow (blind reviewers, refuters) · git hooks</text>
+  <text x="1560" y="872" font-size="13" fill="#6b716c" text-anchor="end">MapaTur · 2026-10-08 · docs/VERIFY-PIPELINE.md</text>
+</svg>

@@ -13,6 +13,32 @@ sprawić, że drugiemu agentowi zniknie cała warstwa 5 cm. Pełne brzmienie: `d
 
 Drugi wspólny plik: **`C:\Repos\MAPATUR-AGENT-COMMS.md`** — kanał wiadomości Claude ↔ Codex (append-only, `ACK: <id>`). Czytaj go **przed każdym cyklem pracy, przed zmianą wspólnego interfejsu i przed zajęciem blokady**. `APP-LOCK.md` pozostaje jedynym źródłem prawdy dla uruchamiania apki, bake'ów i operacji na wspólnym AppData.
 
+## ⚠ WERYFIKACJA PRZED COMMITEM — bramka obowiązkowa dla każdego autora (2026-10-07)
+
+Każdy commit w tym repo musi mieć werdykt PASS dla DOKŁADNIE stagowanego drzewa (`git write-tree`):
+`.githooks/pre-commit` odrzuca commit bez tokena `<.git>/verify/<tree>.json`, a `.githooks/commit-msg` odrzuca
+atrybucję AI w treści commita. Protokół, logika etapów i diagram: **[`docs/VERIFY-PIPELINE.md`](docs/VERIFY-PIPELINE.md)**.
+W skrócie: `git add` → `.\verify.ps1 -Action check` (T0 = tylko docs/handoff: PASS od razu po skanie sekretów;
+T1/T2: build 4 bibliotek core + `dotnet format` + zmapowane testy) → przegląd adwersarialny (Claude: skill `/verify`
+= workflow `verify`; Codex: własny przegląd + plik findings) → `.\verify.ps1 -Action finalize -Findings <json>
+-Reviewer <claude|codex>` → `git commit`. Każda edycja po przeglądzie zmienia hash drzewa i unieważnia werdykt.
+Zakaz `--no-verify` i `git commit -a` (agenci są blokowani; `--no-verify` zostaje świadomą furtką dla człowieka).
+Pipeline NIGDY nie uruchamia `MapaTur.App` ani bake'ów i nie potrzebuje APP-LOCK. Ocena wizualna i płynność w exe
+(zasady 1–3) pozostają wyłącznie po stronie usera i są wypisane na karcie raportu jako NIEZWERYFIKOWANE.
+
+## KONWENCJE PROJEKTOWE (SOLID) — egzekwowane przez bramkę (2026-10-08)
+
+Pełna lista pięciu zasad z prawdziwymi przykładami z repo: **`CLAUDE.md` § „KONWENCJE PROJEKTOWE (SOLID w praktyce)"**,
+mechanika po angielsku w `docs/VERIFY-PIPELINE.md` § „SOLID gate", diagram `docs/SOLID-GATE-flow.svg`. W skrócie: nowe
+zachowanie = nowa implementacja `sealed` w Infrastructure + rejestracja w `MauiProgram.RegisterServices`, nigdy nowy `case`
+w istniejącym `switch`, gdy port istnieje (wzór `IDemTileSource` → `CompositeDemTileSource`); porty w Application, adaptery
+w Infrastructure; Domain bez IO/sieci; surowe IO w Application tylko na zamkniętej allowliście legacy; żadnej abstrakcji dla
+jednej implementacji. Bramka sprawdza to trzema narzędziami: testy `tests/MapaTur.Architecture.Tests` (kierunek zależności,
+allowlisty „legacy; do not add"), metryki CA1501/CA1502/CA1505/CA1506 + limit 6 parametrów w 4 bibliotekach core
+(reguły z zastanymi naruszeniami są ratchetowane przez `analyzerBaseline` w `.verify.json` — baza może tylko maleć, nigdy
+jej nie podnoś) oraz soczewka `design` w przeglądzie adwersarialnym (T2 i każdy T1 dodający typ). Czerwony test
+architektury lub przekroczony ratchet = napraw nowe naruszenie, nie poszerzaj allowlisty ani bazy.
+
 
 ## P0 — architektura renderingu i streamingu
 

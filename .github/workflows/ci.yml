@@ -41,6 +41,7 @@ jobs:
           dotnet restore tests/MapaTur.Infrastructure.Tests/MapaTur.Infrastructure.Tests.csproj
           dotnet restore tests/MapaTur.Routing.Tests/MapaTur.Routing.Tests.csproj
           dotnet restore tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj
+          dotnet restore tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj
 
       - name: Build core libraries
         run: |
@@ -56,6 +57,7 @@ jobs:
           dotnet test tests/MapaTur.Infrastructure.Tests/MapaTur.Infrastructure.Tests.csproj --no-restore -c Release --collect:"XPlat Code Coverage" --results-directory ./coverage
           dotnet test tests/MapaTur.Routing.Tests/MapaTur.Routing.Tests.csproj --no-restore -c Release --collect:"XPlat Code Coverage" --results-directory ./coverage
           dotnet test tests/MapaTur.Integration.Tests/MapaTur.Integration.Tests.csproj --no-restore -c Release --collect:"XPlat Code Coverage" --results-directory ./coverage
+          dotnet test tests/MapaTur.Architecture.Tests/MapaTur.Architecture.Tests.csproj --no-restore -c Release --collect:"XPlat Code Coverage" --results-directory ./coverage
 
       - name: Upload coverage artifacts
         if: always()
@@ -77,11 +79,14 @@ jobs:
           global-json-file: global.json
 
       - name: Verify formatting
+        # CA1502/CA1506 are ratcheted warnings (WarningsNotAsErrors in Directory.Build.props, baseline in .verify.json);
+        # dotnet format counts every reported diagnostic as a failure even without a fixer, so they are excluded here
+        # exactly like in verify.ps1. The ratchet itself runs in the pre-commit gate (analyzer-ratchet step).
         run: |
-          dotnet format src/MapaTur.Domain/MapaTur.Domain.csproj --verify-no-changes --severity warn
-          dotnet format src/MapaTur.Application/MapaTur.Application.csproj --verify-no-changes --severity warn
-          dotnet format src/MapaTur.Infrastructure/MapaTur.Infrastructure.csproj --verify-no-changes --severity warn
-          dotnet format src/MapaTur.Routing/MapaTur.Routing.csproj --verify-no-changes --severity warn
+          dotnet format src/MapaTur.Domain/MapaTur.Domain.csproj --verify-no-changes --severity warn --exclude-diagnostics CA1502 CA1506
+          dotnet format src/MapaTur.Application/MapaTur.Application.csproj --verify-no-changes --severity warn --exclude-diagnostics CA1502 CA1506
+          dotnet format src/MapaTur.Infrastructure/MapaTur.Infrastructure.csproj --verify-no-changes --severity warn --exclude-diagnostics CA1502 CA1506
+          dotnet format src/MapaTur.Routing/MapaTur.Routing.csproj --verify-no-changes --severity warn --exclude-diagnostics CA1502 CA1506
 
   maui-build:
     name: MAUI build (Windows)

@@ -1,0 +1,12 @@
+#!/bin/sh
+# MapaTur commit-msg gate: no AI attribution in commit messages (user's global, non-negotiable rule:
+# commits are authored solely by the human). Layer 2 of docs/VERIFY-PIPELINE.md.
+msg="$1"
+if grep -qiE '^(co-authored-by|signed-off-by|generated-by):.*(claude|anthropic|codex|openai|chatgpt|copilot)|noreply@anthropic\.com|generated with \[?claude' "$msg"; then
+    cat >&2 <<'TXT'
+commit-msg: atrybucja AI w tresci commita jest ZABRONIONA (Co-Authored-By: Claude/Codex, "Generated with Claude").
+Commity sa autorstwa wylacznie czlowieka. Usun te linie i sprobuj ponownie.
+TXT
+    exit 1
+fi
+exit 0

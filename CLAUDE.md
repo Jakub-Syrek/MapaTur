@@ -22,6 +22,68 @@ sprawić, że drugiemu agentowi zniknie cała warstwa 5 cm. Pełne brzmienie: `d
 
 Drugi wspólny plik: **`C:\Repos\MAPATUR-AGENT-COMMS.md`** — kanał wiadomości Claude ↔ Codex (append-only, `ACK: <id>`). Czytaj go **przed każdym cyklem pracy, przed zmianą wspólnego interfejsu i przed zajęciem blokady**. `APP-LOCK.md` pozostaje jedynym źródłem prawdy dla uruchamiania apki, bake'ów i operacji na wspólnym AppData.
 
+## ⚠ WERYFIKACJA PRZED COMMITEM — bramka obowiązkowa dla każdego autora (2026-10-07)
+
+Każdy commit w tym repo musi mieć werdykt PASS dla DOKŁADNIE stagowanego drzewa (`git write-tree`):
+`.githooks/pre-commit` odrzuca commit bez tokena `<.git>/verify/<tree>.json`, a `.githooks/commit-msg` odrzuca
+atrybucję AI w treści commita. Protokół, logika etapów i diagram: **[`docs/VERIFY-PIPELINE.md`](docs/VERIFY-PIPELINE.md)**.
+W skrócie: `git add` → `.\verify.ps1 -Action check` (T0 = tylko docs/handoff: PASS od razu po skanie sekretów;
+T1/T2: build 4 bibliotek core + `dotnet format` + zmapowane testy) → przegląd adwersarialny (Claude: skill `/verify`
+= workflow `verify`; Codex: własny przegląd + plik findings) → `.\verify.ps1 -Action finalize -Findings <json>
+-Reviewer <claude|codex>` → `git commit`. Każda edycja po przeglądzie zmienia hash drzewa i unieważnia werdykt.
+Zakaz `--no-verify` i `git commit -a` (agenci są blokowani; `--no-verify` zostaje świadomą furtką dla człowieka).
+Pipeline NIGDY nie uruchamia `MapaTur.App` ani bake'ów i nie potrzebuje APP-LOCK. Ocena wizualna i płynność w exe
+(zasady 1–3) pozostają wyłącznie po stronie usera i są wypisane na karcie raportu jako NIEZWERYFIKOWANE.
+
+## KONWENCJE PROJEKTOWE (SOLID w praktyce) - sprawdzane przez bramkę (2026-10-08)
+
+Pięć zasad SOLID: najpierw sens zasady, potem reguła tego repo z prawdziwym przykładem i kontrolą, która ją egzekwuje: test architektury
+(`tests/MapaTur.Architecture.Tests`, NetArchTest), reguła analizatora (`CodeMetricsConfig.txt`, tylko 4 biblioteki core)
+albo soczewka `design` w przeglądzie `/verify`. Mechanika: `docs/VERIFY-PIPELINE.md` § „SOLID gate", diagram
+`docs/SOLID-GATE-flow.svg`.
+
+1. **OCP, otwarte na rozszerzenie, zamknięte na modyfikację: działający kod rozszerzamy przez DODANIE kodu, nie przez
+   jego edycję; nowe zachowanie wchodzi przez punkt rozszerzenia.** W tym repo: nowe zachowanie = nowa implementacja +
+   rejestracja w `MauiProgram.RegisterServices`, NIGDY nowy `case` w istniejącym `switch`, gdy port już istnieje. Wzór: port `IDemTileSource` (`src/MapaTur.Application/Terrain/IDemTileSource.cs`,
+   doc: zwróć `null`, żeby `CompositeDemTileSource` przeszedł do następnego źródła) → `CompositeDemTileSource` (tamże) →
+   implementacje `GugikNmtDemTileSource` i `OnlineDemTileSource` w `src/MapaTur.Infrastructure/Terrain/`, złożone w
+   `src/MapaTur.App/MauiProgram.cs` (~324-334). Nowe źródło DEM = jedna nowa klasa `sealed` + jedna linia w konstruktorze
+   kompozytu; żaden plik w `src/MapaTur.Application/Terrain/` się nie zmienia. Antyprzykłady (zastane, nie powielać):
+   `src/MapaTur.Application/Routing/TrailRoutePlanner.cs:107-111` (`request.Profile switch { … => new TimeCostFunction() }`),
+   `PoiKind` w `src/MapaTur.App/ViewModels/MapPageViewModel.cs:1877-1887` + równoległe flagi `Poi*` w 477-499 — nowy rodzaj
+   POI dotyka każdego z tych miejsc. Kontrola: soczewka `design` (O; severity high, gdy port istnieje).
+2. **DIP, polityka nie zależy od szczegółów: obie strony zależą od abstrakcji, a abstrakcję posiada strona polityki.**
+   W tym repo: porty w Application, adaptery w Infrastructure, adaptery `sealed`. Wzór: port `ITrailRepository`
+   (`src/MapaTur.Application/Trails/ITrailRepository.cs`) + marker `IUnmarkedPathRepository` (tamże), adapter
+   `SqliteTrailRepository` (`src/MapaTur.Infrastructure/Trails/SqliteTrailRepository.cs`), rejestracja w `MauiProgram.cs`
+   ~235-245. Kontrola: testy `Application_never_references_Infrastructure_or_App`, `Infrastructure_never_references_App`,
+   `Infrastructure_declares_no_public_interfaces`, `Infrastructure_adapters_are_sealed`; soczewka `design` (D).
+3. **Czysta domena (DIP w praktyce): Domain wyraża reguły dziedziny i nie wie o IO, sieci ani SQLite. Routing zależy
+   tylko od Domain, Climbing od niczego z MapaTur.**
+   Kontrola: `Domain_has_no_dependency_on_other_MapaTur_assemblies`, `Domain_does_not_touch_IO_or_network`,
+   `Routing_depends_only_on_Domain`, `Climbing_has_no_dependency_on_other_MapaTur_assemblies`.
+4. **Application nie robi surowego IO, gdy ma port (DIP w praktyce).** Zastane wyjątki = stała `LegacyIoTypes` w teście
+   `Application_types_using_System_IO_are_only_the_legacy_allowlist` (zmierzone 2026-10-08: 18 typów, m.in.
+   `Packaging/PackageInstaller.cs` 59-127, `Terrain/BakedTileAvailabilityIndex.cs` 56-92, `Tracks/ImportTrackFileUseCase.cs`
+   41-55, `Terrain/OrthoPagePack`, `Terrain/DemRegionBaker`; cztery wpisy to porty, które tylko eksponują `Stream` w sygnaturze).
+   Nowe IO idzie za port w Application; dopisanie typu do allowlisty to świadoma decyzja usera, nie obejście czerwonego testu.
+5. **SRP, jeden powód do zmiany: klasa odpowiada jednemu aktorowi, jednemu rodzajowi decyzji; chodzi o powody do
+   zmiany, nie o rozmiar.** Typ, który w diffie zyskuje drugą odpowiedzialność, to finding `design`; progi metryk z
+   punktu 8 są tylko potykaczami, nie definicją zasady.
+6. **ISP, klient zależy wyłącznie od tego, czego używa: kilka małych interfejsów o jednej roli zamiast jednego
+   grubego.** Składowa potrzebna jednemu adapterowi nie wchodzi na port; każda implementacja musi potrzebować każdej
+   składowej portu.
+7. **LSP, podtyp działa wszędzie tam, gdzie oczekiwany jest typ bazowy, z tym samym kontraktem: nie zaostrza
+   warunków wejścia, nie osłabia obietnic.** Override rzucający `NotSupportedException`, zawężający wejście albo po cichu
+   pomijający część kontraktu to finding `design`.
+8. **Progi i zapadka (potykacze dla SRP) oraz żadnej abstrakcji dla jednej implementacji.** Progi (`CodeMetricsConfig.txt`): CA1502
+   złożoność ≤ 20/metodę, CA1506 sprzężenie ≤ 60/typ i ≤ 30/metodę, CA1505 utrzymywalność ≥ 15, CA1501 dziedziczenie ≤ 5;
+   parametry ≤ 6 (krok `signature-params` w `verify.ps1`). Reguły z zastanymi naruszeniami są RATCHETOWANE: krok
+   `analyzer-ratchet` porównuje liczbę ostrzeżeń z `analyzerBaseline` w `.verify.json`, która może tylko maleć — naprawiaj
+   nowe naruszenie, nigdy nie podnoś bazy. Interfejs bez drugiej implementacji albo konkretnego szwu testowego to finding
+   `design`, nie poprawa; refuter odrzuca też findingi o długu sprzed diffu. `MapaTur.App` nie buduje się w bramce, więc
+   jest poza błędami metryk — tam jedyną kontrolą SOLID jest soczewka `design`.
+
 
 ## ŚWIATŁO / CIEŃ / KOLOR = JEDEN SYSTEM — protokół inżynierski (2026-08-02, na żądanie usera; MANDATORY)
 

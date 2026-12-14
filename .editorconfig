@@ -391,3 +391,17 @@ dotnet_naming_style.s_camelcase.required_suffix =
 dotnet_naming_style.s_camelcase.word_separator = 
 dotnet_naming_style.s_camelcase.capitalization = camel_case
 
+
+#### SOLID gate: code-metrics analyzers (docs/VERIFY-PIPELINE.md, section "SOLID gate") ####
+# Enabled only for the four core libraries that the pre-commit gate compiles (design decision D1, 2026-10-08).
+# Thresholds live in CodeMetricsConfig.txt. With TreatWarningsAsErrors a warning is an error unless the rule id is
+# listed in <WarningsNotAsErrors> in Directory.Build.props (those rules are ratcheted by verify.ps1 instead).
+[src/MapaTur.{Domain,Application,Infrastructure,Routing}/**.cs]
+dotnet_diagnostic.CA1501.severity = warning
+dotnet_diagnostic.CA1502.severity = warning
+dotnet_diagnostic.CA1505.severity = warning
+dotnet_diagnostic.CA1506.severity = warning
+
+# Generated data/code files are never measured.
+[*.g.cs]
+generated_code = true

@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Ratcheted code-metrics rules (SOLID gate): existing violations stay warnings; verify.ps1 fails when a rule's count
+         exceeds "analyzerBaseline" in .verify.json. CA1501/CA1505 have no violations, so they remain errors. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);CA1502;CA1506</WarningsNotAsErrors>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <AnalysisMode>AllEnabledByDefault</AnalysisMode>
@@ -23,6 +26,12 @@
   <ItemGroup Condition="!$(MSBuildProjectName.EndsWith('.Tests'))">
     <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" PrivateAssets="all" />
     <PackageReference Include="Roslynator.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Thresholds for the code-metrics analyzers (CA1501/CA1502/CA1505/CA1506). The rules are switched on only for the
+       four core libraries in .editorconfig; this file just supplies the numbers (docs/VERIFY-PIPELINE.md, SOLID gate). -->
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)CodeMetricsConfig.txt" />
   </ItemGroup>
 
 </Project>
