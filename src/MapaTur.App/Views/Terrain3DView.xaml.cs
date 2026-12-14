@@ -1312,8 +1312,10 @@ public partial class Terrain3DView : ContentView
     }
 
 #if WINDOWS
+    // Coalesced low-priority repaints: on by default since the owner accepted them in the exe on 2026-12-14
+    // (drag and zoom). MAPATUR_MERGE_FRAMES=0 restores the direct invalidate path.
     private static readonly bool MergeFrames =
-        Environment.GetEnvironmentVariable("MAPATUR_MERGE_FRAMES") == "1";
+        Environment.GetEnvironmentVariable("MAPATUR_MERGE_FRAMES") != "0";
     private FrameRequest? frameRequest;
 
     private static bool QueueFrame(Action callback)
