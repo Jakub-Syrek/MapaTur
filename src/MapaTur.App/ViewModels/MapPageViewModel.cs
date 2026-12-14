@@ -3978,6 +3978,8 @@ public sealed partial class MapPageViewModel : ObservableObject
             eyeAnchoredRingMinZoom: RealFinestBakedZoom + 1,
             fastMotionSuppressMinZoom: RealFinestBakedZoom + 1);
         bakedStreamActive = true;
+        // A focus that arrived before the streamer existed was remembered but not served: serve it now.
+        KickBakedStream();
 
         // Camera anti-tunnelling floor + WALK GROUND: sample the REAL baked surface (z17→z16), BLOCKING via the
         // RAM-cached loader. This positions the eye/feet, so it must NEVER momentarily read low — the earlier
@@ -4025,6 +4027,18 @@ public sealed partial class MapPageViewModel : ObservableObject
     // load) is far cheaper than the old mosaic/repair rebuild, so this is a small guard against piling updates,
     // not the heavy ~35 s cooldown the runtime path needs.
     private bool bakedStreamUpdating;
+
+    // A request dropped while an update was in flight or inside the debounce window. A static camera sends no
+    // further moves, so the drop would be final: the update re-runs once from the current pose instead.
+    private bool bakedStreamPending;
+    private bool bakedStreamKickScheduled;
+
+    private async Task KickAfterDebounceAsync()
+    {
+        await Task.Delay(BakedStreamSelfKickDelayMs).ConfigureAwait(true);
+        bakedStreamKickScheduled = false;
+        KickBakedStream();
+    }
     private DateTime lastBakedStreamUtc = DateTime.MinValue;
     private static readonly TimeSpan BakedStreamMinInterval = TimeSpan.FromMilliseconds(120);
 
@@ -4048,10 +4062,24 @@ public sealed partial class MapPageViewModel : ObservableObject
 
         // Coalesce: one update in flight at a time, and skip micro-moves within the debounce window. A move that
         // arrives mid-update is simply dropped — the next move re-selects from the latest pose, so nothing is lost.
-        if (bakedStreamUpdating || DateTime.UtcNow - lastBakedStreamUtc < BakedStreamMinInterval)
+        if (bakedStreamUpdating)
         {
+            bakedStreamPending = true;
             return;
         }
+
+        if (DateTime.UtcNow - lastBakedStreamUtc < BakedStreamMinInterval)
+        {
+            if (!bakedStreamKickScheduled)
+            {
+                bakedStreamKickScheduled = true;
+                _ = KickAfterDebounceAsync();
+            }
+
+            return;
+        }
+
+        bakedStreamPending = false;
 
         bakedStreamUpdating = true;
         lastBakedStreamUtc = DateTime.UtcNow;
@@ -4206,7 +4234,7 @@ public sealed partial class MapPageViewModel : ObservableObject
             bakedStreamUpdating = false;
         }
 
-        if (continueFill)
+        if (continueFill || bakedStreamPending)
         {
             // Past the debounce window (120 ms), then re-enter from the CURRENT pose (KickBakedStream reads the
             // live camera object). Yields the UI thread between rounds, so input stays responsive during the fill.

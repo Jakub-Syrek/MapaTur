@@ -1188,26 +1188,32 @@ public partial class Terrain3DView : ContentView
             // TEST HARNESS: sync pozy dla agenta (czyta %TEMP%\mapatur-pose.txt podczas testu manualnego).
             try { System.IO.File.WriteAllText(HarnessPosePath, serialized); }
             catch (System.IO.IOException) { }
+        }
 
-            // LOD Krok 4: report a snapshot of the camera pose so the host can raycast the look-at point and
-            // stream the detail patch to the gaze. Snapshot (not the live camera) so the async reload reads a
-            // stable pose. The timer debounces; the host gates the actual reload on look-at drift.
-            if (DetailStreamingEnabled)
+        // LOD Krok 4: report a snapshot of the camera pose so the host can raycast the look-at point and
+        // stream the detail patch to the gaze. Snapshot (not the live camera) so the async reload reads a
+        // stable pose. The timer debounces; the host gates the actual reload on look-at drift. Tracked apart
+        // from the saved pose: a static camera saved BEFORE streaming was enabled must still be reported once
+        // streaming starts, or the terrain stays on the coarse base until the user moves (2026-12-14: P0
+        // comparison runs drew 340 base tiles against 982 with detail).
+        if (DetailStreamingEnabled && serialized != lastReportedFocusSerialized)
+        {
+            lastReportedFocusSerialized = serialized;
+            var pose = new Camera3D
             {
-                var pose = new Camera3D
-                {
-                    Target = Camera.Target,
-                    Distance = Camera.Distance,
-                    AzimuthRadians = Camera.AzimuthRadians,
-                    PitchRadians = Camera.PitchRadians,
-                    FieldOfViewYRadians = Camera.FieldOfViewYRadians,
-                    NearPlane = Camera.NearPlane,
-                    FarPlane = Camera.FarPlane,
-                };
-                CameraFocusMoved?.Invoke(this, pose);
-            }
+                Target = Camera.Target,
+                Distance = Camera.Distance,
+                AzimuthRadians = Camera.AzimuthRadians,
+                PitchRadians = Camera.PitchRadians,
+                FieldOfViewYRadians = Camera.FieldOfViewYRadians,
+                NearPlane = Camera.NearPlane,
+                FarPlane = Camera.FarPlane,
+            };
+            CameraFocusMoved?.Invoke(this, pose);
         }
     }
+
+    private string? lastReportedFocusSerialized;
 
     // DEM identity key: rounded bounds, so a restored camera is only applied to the same region.
     private static string DemKey(MapBounds b) => string.Create(

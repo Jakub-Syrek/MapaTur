@@ -397,6 +397,16 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // Same colour law as applyOrthoDetail mode 1 (conditional tone harmonisation) — KONTRAKT-ORTO §1.
         // The coverage mask lives in the existing hash uniform. Never filter across the edge
         // of a region that still contains the previous slot owner's L0/L1 bytes.
+        // Gradient scale that keeps anisotropic filtering but never selects a level finer than minLod. The minor
+        // axis (in texels) is raised to 2^(minLod+1): with N = ceil(Pmax/Pmin) the anisotropic LOD log2(Pmax/N)
+        // can fall up to one level below log2(Pmin), and the levels below minLod of a not-ready cell may still
+        // hold another cell's bytes. Outside the reach gate the minor axis is already >= 8 texels, so the scale
+        // stays 1.0 there. 1.0 when minLod is 0 (fully loaded cells sample exactly as before).
+        "vec2 detailGradScale(vec2 gx, vec2 gy, vec2 ts, int minLod){\n" +
+        "  if (minLod == 0) return vec2(1.0);\n" +
+        "  float minor = max(min(length(gx * ts), length(gy * ts)), 1e-6);\n" +
+        "  return vec2(max(1.0, exp2(float(minLod + 1)) / minor));\n" +
+        "}\n" +
         "int readyLod(ivec2 bestHit, vec2 uv, vec2 ts, vec2 gx, vec2 gy){\n" +
         "  int lod = (bestHit.y >> 8) & 255; if (lod == 0) return 0;\n" +
         "  uint mask = uint(bestHit.y) >> 16; if (mask == 0u) return lod;\n" +
@@ -445,15 +455,17 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         "  vec2 gx = vec2(wdx.x / sp.x, -wdx.y / sp.y);\n" +
         "  vec2 gy = vec2(wdy.x / sp.x, -wdy.y / sp.y);\n" +
         "  int minimumLod = readyLod(bestHit, uv, ts, gx, gy);\n" +
-        "  float implicitLod = max(0.0, log2(max(length(gx * ts), length(gy * ts))));\n" +
-        "  float sampleLod = max(float(minimumLod), implicitLod);\n" +
-        "  vec4 dcs = minimumLod == 0\n" +
-        "    ? (ai == 0 ? textureGrad(uOrthoDet05Arr, vec3(uv, lz), gx, gy)\n" +
-        "       : (ai == 1 ? textureGrad(uOrthoDet05ArrB, vec3(uv, lz), gx, gy)\n" +
-        "                  : textureGrad(uOrthoDet05ArrC, vec3(uv, lz), gx, gy)))\n" +
-        "    : (ai == 0 ? textureLod(uOrthoDet05Arr, vec3(uv, lz), sampleLod)\n" +
-        "       : (ai == 1 ? textureLod(uOrthoDet05ArrB, vec3(uv, lz), sampleLod)\n" +
-        "                  : textureLod(uOrthoDet05ArrC, vec3(uv, lz), sampleLod - lodShift)));\n" +
+        // Always sample anisotropically: a cell whose finest levels are not ready keeps textureGrad, with the
+        // derivatives scaled up just enough that the minor axis lands on minimumLod. The old isotropic textureLod
+        // (major-axis LOD) blurred oblique slopes in the mid distance (2026-12-14 comparison: Dolinka band).
+        // A tail slot samples array C, whose level 0 is mip 2 of the cell: the same uv derivatives give a level
+        // two lower there, i.e. the same texel size, and C's missing finer levels clamp at mip 2.
+        "  vec2 sg = detailGradScale(gx, gy, ts, minimumLod);\n" +
+        "  vec2 sgx = gx * sg.x; vec2 sgy = gy * sg.x;\n" +
+        "  vec4 dcs = tailSlot ? textureGrad(uOrthoDet05ArrC, vec3(uv, lz), sgx, sgy)\n" +
+        "    : (ai == 0 ? textureGrad(uOrthoDet05Arr, vec3(uv, lz), sgx, sgy)\n" +
+        "       : (ai == 1 ? textureGrad(uOrthoDet05ArrB, vec3(uv, lz), sgx, sgy)\n" +
+        "                  : textureGrad(uOrthoDet05ArrC, vec3(uv, lz), sgx, sgy)));\n" +
         "  vec3 dc = unpremulPunch(dcs);\n" + // czerń przezroczystych texeli NIE może rozcieńczać koloru przy granicy pokrycia
         "  vec2 fp = (abs(gx) + abs(gy)) * ts;\n" + // fwidth z gradów świata (fwidth(uv) na linii przełączenia cel = śmieci)
 
@@ -539,8 +551,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         "  vec2 gy = vec2(wdy.x / sp.x, -wdy.y / sp.y);\n" +
         "  vec2 ts = vec2(textureSize(uOrthoDet25Arr, 0).xy);\n" +
         "  int minLod = readyLod(bestHit, uv, ts, gx, gy);\n" +
-        "  vec4 dcs = minLod == 0 ? textureGrad(uOrthoDet25Arr, vec3(uv, float(best)), gx, gy)\n" +
-        "    : textureLod(uOrthoDet25Arr, vec3(uv, float(best)), max(float(minLod), log2(max(length(gx * ts), length(gy * ts)))));\n" +
+        "  vec2 sg = detailGradScale(gx, gy, ts, minLod);\n" +
+        "  vec4 dcs = textureGrad(uOrthoDet25Arr, vec3(uv, float(best)), gx * sg.x, gy * sg.x);\n" +
         "  vec3 dc = unpremulPunch(dcs);\n" + // czerń przezroczystych texeli NIE może rozcieńczać koloru przy granicy pokrycia
         "  if (uOrthoDetailColorMode == 1) {\n" + // dwustopniowy law (wzorzec applyOrthoDet05Array, KONTRAKT-ORTO §1)
         "    dc = deblueShadow(dc);\n" +                                   // (1) HARD RULE: absolute blue-cast removal
