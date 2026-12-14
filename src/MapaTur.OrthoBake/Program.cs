@@ -7,6 +7,7 @@ using SkiaSharp;
 
 // MapaTur.OrthoBake (ARCHITEKTURA-STREAMING §8 + ANEKS A): prebake warstwy orto do pakietów .opk.
 //   dotnet run --project src/MapaTur.OrthoBake -- --layer det25 --src <dir-webp> --out <dir-opk> [--det1m-out <dir>]
+//   dotnet run --project src/MapaTur.OrthoBake -- --base <dir-png> [--pattern <glob>] [--verify-base]
 // Warstwa det25: pakiet = dysjunktywna grupa 8×8 kafli (4096 px @ 0,25 m). Strona = kafel 1:1 WebP→BC1
 // (mip 512+256), tail = kompozyt grupy 2048↓. Równolegle det1m: fragmenty 4×-downsample grup det25 →
 // pakiety 4096 px @ 1 m/px. Przyrostowość: srcHash (mtime+size) per strona; istniejący .opk z tym samym
@@ -19,6 +20,11 @@ string? GetArg(string name)
 {
     int i = Array.IndexOf(args, name);
     return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+}
+
+if (args.Contains("--base"))
+{
+    return BaseOrthoBake.Run(GetArg("--base"), GetArg("--pattern"), args.Contains("--verify-base"));
 }
 
 string layer = GetArg("--layer") ?? "det25";

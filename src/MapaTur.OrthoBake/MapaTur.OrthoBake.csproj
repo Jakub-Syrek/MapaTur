@@ -12,6 +12,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\MapaTur.Application\MapaTur.Application.csproj" />
+		<ProjectReference Include="..\MapaTur.Infrastructure\MapaTur.Infrastructure.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

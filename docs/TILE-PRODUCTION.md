@@ -1215,3 +1215,28 @@ dotnet run --project src/MapaTur.OrthoBake -c Release -- --verify-full --layer d
 # 5f. sweep wizualny (zasada 4): naprawione kafle leżą w pasie 49.19–49.40 (północ regionu C, Osobita–Czerwone
 #     Wierchy–Kasprowy); werdykt usera ⏳
 ```
+
+## §17. Base ortho BC1a sidecars `.obp1` (2026-12-13, ortho P0; DONE)
+
+Why: the 8 base mosaics (`tatry-ortho-r{R}-c{C}.png`) were decoded and compressed at runtime on every start. The P0
+streaming path loads a prebaked, GPU-ready BC1a chain instead; the PNG stays the source of truth and is never modified.
+
+```
+# APP-LOCK required (the bake reads the shared AppData directory). Skips sidecars that are still current.
+dotnet run --project src/MapaTur.OrthoBake -c Release -- --base "<AD>\dem" [--pattern "tatry-ortho-r*-c*.png"]
+# verification only (writes nothing):
+dotnet run --project src/MapaTur.OrthoBake -c Release -- --base "<AD>\dem" --verify-base
+#     expected: "[base] valid=8/8"
+```
+
+- Input: 8 PNGs in `<AD>\dem` (read only).
+- Output: `<png>.obp1` next to each PNG, versioned header `OBP1`. The BC1a chain runs down to 1x1. The top
+  level is extended to the 4-pixel block grid by repeating edge texels: ANGLE/D3D11 on the RTX 5080 rejected
+  height 5462 for BC1, so it is stored as 5464 and sampled with UV scale 5462/5464. The aligned layout is
+  flagged by bit 30 of the page count; sidecars without the flag are stale and must be re-baked. Pages hold
+  at most 1 MiB, each with a SHA-256 digest.
+- Numbers (2026-12-13): 8 sidecars of 29 846 048 B each, written 20:36-20:37. All 8 files and all 14 GPU
+  levels were checked; see `docs/ORTO-P0-2026-12.md`.
+- Runtime: `OrthoBasePack.TryLoad` returns null for a missing, stale or corrupt sidecar. The app then falls
+  back to decoding the PNG, so a bad sidecar never renders.
+- Re-run after any change to a base PNG. The source length and timestamp make the sidecar stale.
