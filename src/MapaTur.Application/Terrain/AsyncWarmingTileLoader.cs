@@ -20,6 +20,8 @@ public sealed class AsyncWarmingTileLoader
     private readonly ConcurrentDictionary<DemTileKey, byte> warmed = new();
     private readonly ConcurrentDictionary<DemTileKey, byte> warmedAbsent = new();
     private readonly ConcurrentDictionary<DemTileKey, Task> inFlight = new();
+    private long warmsStarted;
+    private long warmsFinished;
 
     /// <summary>Creates the front over a blocking loader (typically the RAM-cached disk/synthesis loader).</summary>
     /// <param name="loadTile">The blocking loader; its result is expected to be served from its own cache on
@@ -29,6 +31,17 @@ public sealed class AsyncWarmingTileLoader
     {
         ArgumentNullException.ThrowIfNull(loadTile);
         this.loadTile = loadTile;
+    }
+
+    /// <summary>Background warms started and finished so far. Finished is read first, so a snapshot taken
+    /// while warms run never reports more finished than started.</summary>
+    public TileWarmProgress Progress
+    {
+        get
+        {
+            long finished = Interlocked.Read(ref this.warmsFinished);
+            return new TileWarmProgress(Interlocked.Read(ref this.warmsStarted), finished);
+        }
     }
 
     /// <summary>
@@ -55,6 +68,7 @@ public sealed class AsyncWarmingTileLoader
         {
             var task = new Task(() =>
             {
+                bool recorded = false;
                 try
                 {
                     if (this.loadTile(key) is null)
@@ -65,14 +79,25 @@ public sealed class AsyncWarmingTileLoader
                     {
                         this.warmed.TryAdd(key, 0); // value stays in the underlying cache
                     }
+
+                    recorded = true;
                 }
                 finally
                 {
+                    if (!recorded)
+                    {
+                        // The load threw: remember the key as absent, or every later probe would start
+                        // a new warm for it and a consumer waiting for warms to settle would never rest.
+                        this.warmedAbsent.TryAdd(key, 0);
+                    }
+
                     this.inFlight.TryRemove(key, out _);
+                    Interlocked.Increment(ref this.warmsFinished);
                 }
             });
             if (this.inFlight.TryAdd(key, task))
             {
+                Interlocked.Increment(ref this.warmsStarted);
                 task.Start(TaskScheduler.Default);
             }
         }

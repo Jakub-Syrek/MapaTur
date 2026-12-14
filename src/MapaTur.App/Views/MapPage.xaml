@@ -28,6 +28,7 @@
                              Raster="{Binding TerrainRaster}"
                              FineElevationSampler="{Binding FineElevationSampler}"
                              ContactElevationSampler="{Binding ContactElevationSampler}"
+                             ContactWarmProgress="{Binding ContactWarmProgress}"
                              DetailElevation="{Binding DetailElevation}"
                              Trails="{Binding Trails3DOverlay}"
                              Roads="{Binding Roads3DOverlay}"

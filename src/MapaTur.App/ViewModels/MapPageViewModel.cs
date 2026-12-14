@@ -257,6 +257,11 @@ public sealed partial class MapPageViewModel : ObservableObject
     [ObservableProperty]
     private Func<double, double, double?>? contactElevationSampler;
 
+    /// <summary>Background tile warms behind <see cref="ContactElevationSampler"/>: the view re-runs marker
+    /// occlusion once the tiles it met cold have arrived. Null until a baked scene is streaming.</summary>
+    [ObservableProperty]
+    private Func<MapaTur.Application.Terrain.TileWarmProgress>? contactWarmProgress;
+
     /// <summary>Whether to show the 3D on-screen chrome (sliders): only in 3D mode and not mid-flight.</summary>
     public bool Show3DChrome => Is3DMode && !Is3DFlying;
 
@@ -3887,6 +3892,7 @@ public sealed partial class MapPageViewModel : ObservableObject
         {
             FineElevationSampler = null; // coarse-only camera floor (pre-bake scenes)
             ContactElevationSampler = null;
+            ContactWarmProgress = null;
             logger.LogInformation(
                 "[BakedStream] inactive (enabled={Enabled}, bakedTiles={Count}) — using runtime-build detail",
                 UseBakedTileStreaming, bakedTileIndex?.Count ?? 0);
@@ -4004,6 +4010,7 @@ public sealed partial class MapPageViewModel : ObservableObject
             index.IsBaked, contactWarming.TryGetOrWarm, Math.Min(streamMaxZoom, RealFinestBakedZoom),
             cacheCapacity: 24, fallbackMinZoom: Math.Min(streamMaxZoom, NearDetailZoom));
         ContactElevationSampler = contactSampler.Sample;
+        ContactWarmProgress = () => contactWarming.Progress;
 
         logger.LogInformation(
             "[BakedStream] active: {Count} baked tiles, roots={Roots} z{MinZoom}-{MaxZoom}, cap={Cap}, ortho={Ortho}",

@@ -5,19 +5,23 @@ using FluentAssertions;
 namespace MapaTur.Application.Tests.Terrain;
 
 /// <summary>
-/// Startup freeze fixes (2026-12-14) live in the GL renderer, which the gate does not build; these tests read its
-/// source to pin the rules that keep the UI thread free: the terrain program link is submitted without waiting for
-/// it, every reset that rebuilds programs also forgets the submitted link, and the exposed-route and off-trail line
-/// geometry is built on a worker like the trails.
+/// Startup freeze fixes (2026-12-14) live in the GL renderer and the 3D view, which the gate does not build; these
+/// tests read their source to pin the rules that keep the UI thread free: the terrain program link is submitted
+/// without waiting for it, every reset that rebuilds programs also forgets the submitted link, the exposed-route and
+/// off-trail line geometry is built on a worker like the trails, and marker occlusion never waits for a tile read.
 /// </summary>
 public sealed class StartupStallContractTests
 {
-    private static string RendererSource()
+    private static string RendererSource() => AppSource("Services", "Terrain3DGlRenderer.cs");
+
+    private static string ViewSource() => AppSource("Views", "Terrain3DView.xaml.cs");
+
+    private static string AppSource(string folder, string file)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            string candidate = Path.Combine(dir.FullName, "src", "MapaTur.App", "Services", "Terrain3DGlRenderer.cs");
+            string candidate = Path.Combine(dir.FullName, "src", "MapaTur.App", folder, file);
             if (File.Exists(candidate))
             {
                 return File.ReadAllText(candidate);
@@ -26,7 +30,7 @@ public sealed class StartupStallContractTests
             dir = dir.Parent;
         }
 
-        throw new FileNotFoundException("Terrain3DGlRenderer.cs not found above " + AppContext.BaseDirectory);
+        throw new FileNotFoundException(file + " not found above " + AppContext.BaseDirectory);
     }
 
     private static string MethodBody(string source, string signature)
@@ -82,5 +86,25 @@ public sealed class StartupStallContractTests
         string body = MethodBody(RendererSource(), signature);
 
         body.Should().Contain("PollRibbonBuild(" + pending + ",");
+    }
+
+    [Fact]
+    public void Should_march_marker_occlusion_only_on_the_non_blocking_ground_sampler()
+    {
+        string source = ViewSource();
+
+        (Regex.Count(source, @"IsVisibleFine\([^;]*SampleWalkGround"), Regex.Count(source, @"IsVisibleFine\([^;]*SampleContactGround"))
+            .Should().Be((0, 3));
+    }
+
+    [Fact]
+    public void Should_rerun_occlusion_once_the_tiles_it_met_cold_are_warm()
+    {
+        string source = ViewSource();
+
+        Regex.Count(source, @"\bNoteTileWarmups\(\);").Should().Be(2, "the GL path and the Skia fallback both arm the settle");
+        (Regex.IsMatch(source, @"bool occlusionRecompute = [^;]*\|\| occlusionSettleDue;")
+            && MethodBody(source, "private void ScheduleOcclusionSettle()").Contains("ContactWarmProgress", StringComparison.Ordinal))
+            .Should().BeTrue();
     }
 }

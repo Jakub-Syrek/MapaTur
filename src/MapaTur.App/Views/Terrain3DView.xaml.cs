@@ -90,6 +90,20 @@ public partial class Terrain3DView : ContentView
         set => SetValue(ContactElevationSamplerProperty, value);
     }
 
+    /// <summary>Bindable progress of the background tile warms behind <see cref="ContactElevationSampler"/>.
+    /// Marker occlusion samples that non-blocking surface, so a pass that met cold tiles used the coarse base
+    /// for them; this tells the view when to run the pass again. See <see cref="ScheduleOcclusionSettle"/>.</summary>
+    public static readonly BindableProperty ContactWarmProgressProperty = BindableProperty.Create(
+        nameof(ContactWarmProgress),
+        typeof(Func<MapaTur.Application.Terrain.TileWarmProgress>),
+        typeof(Terrain3DView));
+
+    public Func<MapaTur.Application.Terrain.TileWarmProgress>? ContactWarmProgress
+    {
+        get => (Func<MapaTur.Application.Terrain.TileWarmProgress>?)GetValue(ContactWarmProgressProperty);
+        set => SetValue(ContactWarmProgressProperty, value);
+    }
+
     /// <summary>Bindable 1 m LOD detail field: when present, trail/road/route vertices inside its window
     /// seat on the detail surface instead of the coarse base, so overlays don't float over the carved-deeper
     /// near-field terrain. Null until the LOD pipeline has built a detail patch.</summary>
@@ -5879,7 +5893,8 @@ public partial class Terrain3DView : ContentView
         System.Numerics.Vector3 occlusionCam = Camera.Position;
         bool occlusionRecompute = !hasOcclusionCache
             || !ReferenceEquals(lastOcclusionFrame, frame)
-            || System.Numerics.Vector3.DistanceSquared(occlusionCam, lastOcclusionCamPos) > OcclusionCacheMoveThresholdSq;
+            || System.Numerics.Vector3.DistanceSquared(occlusionCam, lastOcclusionCamPos) > OcclusionCacheMoveThresholdSq
+            || occlusionSettleDue;
 
         IReadOnlyList<ProjectedClimbingArea>? projectedClimbing = null;
         if (ClimbingAreas is { Count: > 0 } areas && Raster is not null)
@@ -5920,6 +5935,7 @@ public partial class Terrain3DView : ContentView
             lastOcclusionCamPos = occlusionCam;
             lastOcclusionFrame = frame;
             hasOcclusionCache = true;
+            occlusionSettleDue = false;
         }
 
         if (DebugEnabled)
@@ -5995,6 +6011,8 @@ public partial class Terrain3DView : ContentView
                 }
             }
 
+            NoteTileWarmups();
+
             // Recording capture for this path happens inside TryRenderTerrainGl (GL FBO readback), not here.
             ServiceTestHarness(e, frame); // harness działa też na ścieżce GL (metoda kończy się tym returnem)
             return;
@@ -6026,6 +6044,7 @@ public partial class Terrain3DView : ContentView
         DrawWalkViewmodel(canvas, e.Info.Width, e.Info.Height);
         DrawDragon(canvas, e.Info.Width, e.Info.Height);
         DrawCameraPads(canvas, e.Info.Width, e.Info.Height);
+        NoteTileWarmups(); // the fallback path settles its occlusion too
         ServiceRecording(e);
         ServiceTestHarness(e, frame);
     }
@@ -6722,7 +6741,7 @@ public partial class Terrain3DView : ContentView
             }
 
             if (occlusionRaster is not null
-                && !MapaTur.Application.Terrain.TerrainOcclusion.IsVisibleFine(cameraPos, world, SampleWalkGround, frame.VerticalExaggeration))
+                && !MapaTur.Application.Terrain.TerrainOcclusion.IsVisibleFine(cameraPos, world, SampleContactGround, frame.VerticalExaggeration))
             {
                 continue; // behind the detailed rock — hidden like the peak + POI labels
             }
@@ -6750,6 +6769,55 @@ public partial class Terrain3DView : ContentView
     private System.Numerics.Vector3 lastOcclusionCamPos;
     private TerrainMesh3D? lastOcclusionFrame;
     private bool hasOcclusionCache;
+
+    // Occlusion marches the NON-BLOCKING contact surface: a cold tile answers with the coarse base at once
+    // and warms in the background, instead of parking the UI thread on its disk read (0.2 s in the first
+    // scene, 2026-12-14). A paint that started warms schedules one more pass for when they have landed.
+    private const int OcclusionSettlePollMs = 150;
+    private long occlusionWarmsSeen;
+    private Func<MapaTur.Application.Terrain.TileWarmProgress>? occlusionWarmSource;
+    private bool occlusionSettleDue;
+    private bool occlusionSettleScheduled;
+
+    private void NoteTileWarmups()
+    {
+        Func<MapaTur.Application.Terrain.TileWarmProgress>? source = ContactWarmProgress;
+        if (!ReferenceEquals(source, occlusionWarmSource))
+        {
+            occlusionWarmSource = source; // a rebuilt loader counts from zero again
+            occlusionWarmsSeen = 0;
+        }
+
+        long started = source?.Invoke().Started ?? 0;
+        if (started != occlusionWarmsSeen)
+        {
+            occlusionWarmsSeen = started;
+            ScheduleOcclusionSettle();
+        }
+    }
+
+    private void ScheduleOcclusionSettle()
+    {
+        if (occlusionSettleScheduled)
+        {
+            return;
+        }
+
+        occlusionSettleScheduled = true;
+        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(OcclusionSettlePollMs), () =>
+        {
+            occlusionSettleScheduled = false;
+            if (ContactWarmProgress?.Invoke().Busy == true)
+            {
+                ScheduleOcclusionSettle(); // tiles still arriving: look again later
+                return;
+            }
+
+            occlusionSettleDue = true;
+            RequestCameraFrame();
+        });
+    }
+
     private readonly HashSet<MapaTur.Domain.Geography.GeoPoint> visiblePeakLocations = new();
     private readonly HashSet<MapaTur.Domain.Geography.GeoPoint> visiblePoiLocations = new();
 
@@ -6805,11 +6873,11 @@ public partial class Terrain3DView : ContentView
             return false; // off-screen — it won't draw, so skip its raycast
         }
 
-        // March against the DETAILED rendered surface (SampleWalkGround), not the coarse raster — a name
+        // March against the DETAILED rendered surface (SampleContactGround), not the coarse raster — a name
         // behind the detailed rock (Mnich needle) must hide even though the coarse DEM there is far lower.
         System.Numerics.Vector3 world = frame.GeoToWorld(p.Source.Location, (float)p.Source.ElevationMeters);
         return MapaTur.Application.Terrain.TerrainOcclusion.IsVisibleFine(
-            cam, world, SampleWalkGround, frame.VerticalExaggeration);
+            cam, world, SampleContactGround, frame.VerticalExaggeration);
     }
 
     // As HideOccludedPeaks, for POIs — a hut / parking / viewpoint behind a ridge hides its marker too.
@@ -6871,7 +6939,7 @@ public partial class Terrain3DView : ContentView
         // March against the detailed rendered surface so a hut/POI behind the rock hides (see IsPeakVisible).
         System.Numerics.Vector3 world = frame.GeoToWorld(p.Source.Position, (float)ground + poiLift);
         return MapaTur.Application.Terrain.TerrainOcclusion.IsVisibleFine(
-            cam, world, SampleWalkGround, frame.VerticalExaggeration);
+            cam, world, SampleContactGround, frame.VerticalExaggeration);
     }
 
     // Refuges that "light up" at night: everything with a roof a hiker could be inside. Viewpoints

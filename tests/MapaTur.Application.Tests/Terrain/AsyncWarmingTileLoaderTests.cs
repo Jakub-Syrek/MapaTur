@@ -87,4 +87,65 @@ public sealed class AsyncWarmingTileLoaderTests
 
         loads.Should().Be(1, "a known-absent key must not re-warm every frame");
     }
+
+    [Fact]
+    public async Task Progress_ColdKey_IsBusyUntilItsWarmFinishes()
+    {
+        var gate = new TaskCompletionSource();
+        var loader = new AsyncWarmingTileLoader(key =>
+        {
+            gate.Task.Wait();
+            return Tile(key);
+        });
+
+        loader.TryGetOrWarm(Key);
+        TileWarmProgress cold = loader.Progress;
+        gate.SetResult();
+        await loader.DrainForTestsAsync();
+
+        (cold, loader.Progress).Should().Be((new TileWarmProgress(1, 0), new TileWarmProgress(1, 1)));
+    }
+
+    [Fact]
+    public void Progress_LoaderThrows_IsNotBusyAfterTheWarmEnds()
+    {
+        var loader = new AsyncWarmingTileLoader(_ => throw new UnauthorizedAccessException());
+        loader.TryGetOrWarm(Key);
+
+        SpinWait.SpinUntil(() => loader.Progress.Finished == 1, TimeSpan.FromSeconds(10));
+
+        loader.Progress.Busy.Should().BeFalse();
+    }
+
+    [Fact]
+    public void TryGetOrWarm_LoaderThrows_IsNotWarmedAgain()
+    {
+        var loader = new AsyncWarmingTileLoader(_ => throw new UnauthorizedAccessException());
+        loader.TryGetOrWarm(Key);
+        SpinWait.SpinUntil(() => loader.Progress.Finished == 1, TimeSpan.FromSeconds(10));
+
+        loader.TryGetOrWarm(Key);
+
+        loader.Progress.Should().Be(new TileWarmProgress(1, 1));
+    }
+
+    [Fact]
+    public async Task Progress_WarmKey_StartsNoFurtherWarm()
+    {
+        var loader = new AsyncWarmingTileLoader(Tile);
+        loader.TryGetOrWarm(Key);
+        await loader.DrainForTestsAsync();
+
+        loader.TryGetOrWarm(Key);
+
+        loader.Progress.Should().Be(new TileWarmProgress(1, 1));
+    }
+
+    [Theory]
+    [InlineData(2, 1, true)]
+    [InlineData(2, 2, false)]
+    public void TileWarmProgress_IsBusy_WhileAStartedWarmHasNotFinished(long started, long finished, bool busy)
+    {
+        new TileWarmProgress(started, finished).Busy.Should().Be(busy);
+    }
 }
