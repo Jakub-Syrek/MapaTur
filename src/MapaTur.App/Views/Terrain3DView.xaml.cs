@@ -7632,9 +7632,6 @@ public partial class Terrain3DView : ContentView
                 case Windows.System.VirtualKey.Number1: r.BakedShadowComp = 0f; Serilog.Log.Information("[BakedShadow] comp=0"); e.Handled = true; return;
                 case Windows.System.VirtualKey.Number2: r.BakedShadowComp = 0.5f; Serilog.Log.Information("[BakedShadow] comp=0.5"); e.Handled = true; return;
                 case Windows.System.VirtualKey.Number3: r.BakedShadowComp = 1.0f; Serilog.Log.Information("[BakedShadow] comp=1.0"); e.Handled = true; return;
-                case Windows.System.VirtualKey.Number4:
-                    if (!e.KeyStatus.WasKeyDown) { r.TogglePageStreaming(); Canvas.InvalidateSurface(); }
-                    e.Handled = true; return;
                 case Windows.System.VirtualKey.Number5:
                     if (!e.KeyStatus.WasKeyDown)
                     {

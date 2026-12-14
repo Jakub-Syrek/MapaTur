@@ -460,7 +460,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // (major-axis LOD) blurred oblique slopes in the mid distance (2026-12-14 comparison: Dolinka band).
         // A tail slot samples array C, whose level 0 is mip 2 of the cell: the same uv derivatives give a level
         // two lower there, i.e. the same texel size, and C's missing finer levels clamp at mip 2.
-        "  vec2 sg = detailGradScale(gx, gy, ts, minimumLod);\n" +
+        // Tail slots skip the scale: array C has no level finer than the cell's mip 2, so nothing stale can be read.
+        "  vec2 sg = tailSlot ? vec2(1.0) : detailGradScale(gx, gy, ts, minimumLod);\n" +
         "  vec2 sgx = gx * sg.x; vec2 sgy = gy * sg.x;\n" +
         "  vec4 dcs = tailSlot ? textureGrad(uOrthoDet05ArrC, vec3(uv, lz), sgx, sgy)\n" +
         "    : (ai == 0 ? textureGrad(uOrthoDet05Arr, vec3(uv, lz), sgx, sgy)\n" +
@@ -5355,14 +5356,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         }
 
         det25FrameTick++;
-        if (pageModeChange)
-        {
-            ResetDetailSlots(gl, false);
-            usePages = !usePages;
-            pageModeChange = false;
-            Log.Information("[OrthoPages] A/B enabled={Enabled}", usePages);
-        }
-
         ProbeS3tc(gl);
         long pumpStart = System.Diagnostics.Stopwatch.GetTimestamp();
         PumpDet1m(gl); // rezydentny tier 1 m: kick ładowania, alokacja po limitach GPU, budżetowany upload

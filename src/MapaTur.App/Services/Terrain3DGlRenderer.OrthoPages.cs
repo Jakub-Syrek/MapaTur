@@ -29,7 +29,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer
     private int coarseCapacity = Det25HardCapCells;
     private long geometryBytes;
     private float focalPixels;
-    private bool pageModeChange;
     private bool capacitiesSet;
     private TwoLevelDetailResidencyPolicy? limitedPlanner;
     private (int, int) plannerLimits;
@@ -62,9 +61,9 @@ internal sealed unsafe partial class Terrain3DGlRenderer
     private static long CacheAllowance => Math.Clamp(
         GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 3 / 100, 0, 2L << 30);
 
-    // Explicit A/B paths. No change to platform capability checks or to colour transforms.
-    private bool usePages = OperatingSystem.IsWindows()
-        && Environment.GetEnvironmentVariable("MAPATUR_ORTHO_PAGES") == "1";
+    // Page streaming is the desktop path (accepted 2026-12-14: fixed-pose comparison against full cells,
+    // 0.00-0.07% pixels changed). Other platforms keep full-cell streaming.
+    private readonly bool usePages = OperatingSystem.IsWindows();
 
     // Profiling A/B (2026-12-14): page uploads straight from the immutable worker buffer instead of a PBO slot.
     private static readonly bool PageUploadFromClient =
@@ -77,14 +76,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer
     public bool UsePackedBase { get; set; } = OperatingSystem.IsWindows()
         && Environment.GetEnvironmentVariable("MAPATUR_ORTHO_BASE_BC1") == "1";
     public bool PackedBaseFailed { get; set; }
-
-    public void TogglePageStreaming()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            pageModeChange = !pageModeChange;
-        }
-    }
 
     private void ResetDetailSlots(GL g, bool lostContext)
     {
