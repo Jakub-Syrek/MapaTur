@@ -3530,6 +3530,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private readonly System.Diagnostics.Stopwatch frameClock = System.Diagnostics.Stopwatch.StartNew();
     private long dbgLastFrameMs;
     private int dbgLastGen2;
+    private double dbgLastGcPauseMs;
 
     private LineBuffers? trailLines;
     private LineBuffers? trailLinesBlack; // black trails drawn in a second pass at a thicker width (legibility on dark terrain)
@@ -6089,18 +6090,20 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         long nowFrameMs = frameClock.ElapsedMilliseconds;
         long frameGap = nowFrameMs - dbgLastFrameMs;
         int gen2Now = GC.CollectionCount(2);
+        double gcPauseNowMs = GC.GetTotalPauseDuration().TotalMilliseconds;
         if (dbgLastFrameMs > 0 && frameGap > 150)
         {
             Log.Information(
-                "[GL3D] frame gap {Gap}ms (gen2 +{Gen2Delta}, totalGen2={Gen2}, heap={HeapMB}MB, pendingUploads={Pending}, tileUp={TileMs:F0}ms/{TileN})",
-                frameGap, gen2Now - dbgLastGen2, gen2Now, GC.GetTotalMemory(false) / (1024 * 1024), pendingTileUploads.Count,
-                uploadTileDataMs, uploadTileDataCount);
+                "[GL3D] frame gap {Gap}ms (gcPause={GcPauseMs:F0}ms, gen2 +{Gen2Delta}, totalGen2={Gen2}, heap={HeapMB}MB, pendingUploads={Pending}, tileUp={TileMs:F0}ms/{TileN})",
+                frameGap, gcPauseNowMs - dbgLastGcPauseMs, gen2Now - dbgLastGen2, gen2Now, GC.GetTotalMemory(false) / (1024 * 1024),
+                pendingTileUploads.Count, uploadTileDataMs, uploadTileDataCount);
         }
 
         uploadTileDataMs = 0; uploadTileDataCount = 0; // per-frame attribution window
 
         dbgLastFrameMs = nowFrameMs;
         dbgLastGen2 = gen2Now;
+        dbgLastGcPauseMs = gcPauseNowMs;
 
         // P0 pooling: migawka statystyk pul do status.json (tania — cztery Interlocked.Exchange).
         GlTrack.PublishPoolStats(
@@ -8590,14 +8593,9 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     }
 
     /// <summary>Links a fullscreen post-process program (the shared post vertex shader + the given fragment).</summary>
-    private static uint BuildPostProgram(GL g, string fragmentSource, string name)
+    private uint BuildPostProgram(GL g, string fragmentSource, string name)
     {
-        uint vs = CompileShader(g, ShaderType.VertexShader, PostVertexShaderSource);
-        uint fs = CompileShader(g, ShaderType.FragmentShader, fragmentSource);
-        uint prog = g.CreateProgram();
-        g.AttachShader(prog, vs);
-        g.AttachShader(prog, fs);
-        g.LinkProgram(prog);
+        (uint prog, uint vs, uint fs) = TakeProgram(g, PostVertexShaderSource, fragmentSource);
         g.GetProgram(prog, ProgramPropertyARB.LinkStatus, out int linked);
         if (linked == 0)
         {
@@ -10045,8 +10043,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     /// current: the full compile+link of all programs measured ~1.0 s, previously paid on the first scene
     /// swap — exactly when the loading overlay lifts. Idempotent; near-free once everything is ready.
     /// </summary>
-    /// <returns>True while the terrain program is still linking on the driver's worker threads: the caller
-    /// should paint again shortly so the remaining (fast) programs get built without blocking.</returns>
+    /// <returns>True while another call is useful: programs are still linking on the driver's worker
+    /// threads, or a later warm-up stage is left. The caller should paint again shortly.</returns>
     public bool WarmUp()
     {
         gl ??= PlatformGl.Get();
@@ -10063,8 +10061,12 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         {
             SubmitTerrainProgram(gl);
         }
+        else if (!smallProgramsSubmitted && ParallelShaderCompile(gl))
+        {
+            SubmitSmallPrograms(gl);
+        }
 
-        if (ParallelShaderCompile(gl) && !TerrainLinkComplete(gl))
+        if (ParallelShaderCompile(gl) && !(TerrainLinkComplete(gl) && smallProgramsSubmitted && PrelinkedProgramsComplete(gl)))
         {
             return true;
         }
@@ -10091,6 +10093,71 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         return done != 0;
     }
 
+    // The small programs EnsureProgram builds (sky, stars, moon, post chain, shadow depth, clouds, lines).
+    // Linked one by one inside EnsureProgram they blocked one paint for about 150 ms (measured 2026-12-14);
+    // submitted here they link on the driver's worker threads next to the terrain program.
+    private static readonly (string Vs, string Fs)[] PrelinkedSources =
+    [
+        (SkyVertexShaderSource, SkyFragmentShaderSource),
+        (StarVertexShaderSource, StarFragmentShaderSource),
+        (MoonVertexShaderSource, MoonFragmentShaderSource),
+        (PostVertexShaderSource, PostFragmentShaderSource),
+        (ShadowDepthVertexShaderSource, ShadowDepthFragmentShaderSource),
+        (CloudLayerVertexShaderSource, CloudLayerFragmentShaderSource),
+        (LineVertexShaderSource, FragmentShaderSource),
+        (PostVertexShaderSource, BloomBrightFragmentShaderSource),
+        (PostVertexShaderSource, BloomBlurFragmentShaderSource),
+        (PostVertexShaderSource, BloomCompositeFragmentShaderSource),
+        (PostVertexShaderSource, GodrayFragmentShaderSource),
+        (PostVertexShaderSource, HazeFragmentShaderSource),
+    ];
+
+    private readonly Dictionary<(string Vs, string Fs), (uint Program, uint Vs, uint Fs)> prelinked = [];
+    private bool smallProgramsSubmitted;
+
+    private static (uint Program, uint Vs, uint Fs) SubmitProgram(GL g, string vsSource, string fsSource)
+    {
+        uint vs = CompileShader(g, ShaderType.VertexShader, vsSource);
+        uint fs = CompileShader(g, ShaderType.FragmentShader, fsSource);
+        uint prog = g.CreateProgram();
+        g.AttachShader(prog, vs);
+        g.AttachShader(prog, fs);
+        g.LinkProgram(prog);
+        return (prog, vs, fs);
+    }
+
+    // The program submitted ahead for these sources, or one submitted now when nothing was (context
+    // rebuilt mid-frame, a source pair missing from the table). The caller checks the link status.
+    private (uint Program, uint Vs, uint Fs) TakeProgram(GL g, string vsSource, string fsSource) =>
+        prelinked.Remove((vsSource, fsSource), out (uint Program, uint Vs, uint Fs) ready)
+            ? ready
+            : SubmitProgram(g, vsSource, fsSource);
+
+    // Its own paint, one after the terrain submit: compiling 24 shaders costs about 40 ms of that paint.
+    private void SubmitSmallPrograms(GL g)
+    {
+        foreach ((string vsSource, string fsSource) in PrelinkedSources)
+        {
+            prelinked[(vsSource, fsSource)] = SubmitProgram(g, vsSource, fsSource);
+        }
+
+        smallProgramsSubmitted = true;
+    }
+
+    private bool PrelinkedProgramsComplete(GL g)
+    {
+        foreach ((uint prog, _, _) in prelinked.Values)
+        {
+            g.GetProgram(prog, (ProgramPropertyARB)0x91B1, out int done); // GL_COMPLETION_STATUS_KHR
+            if (done == 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private void SubmitTerrainProgram(GL g)
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -10100,6 +10167,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         g.AttachShader(program, terrainVs);
         g.AttachShader(program, terrainFs);
         g.LinkProgram(program);
+        prelinked.Clear(); // handles of a lost context are gone with it
+        smallProgramsSubmitted = false;
         terrainLinkSubmitted = true;
         Log.Information("[GL3D] terrain program link submitted in {Ms:F0} ms",
             System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
@@ -10303,12 +10372,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         g.UseProgram(0);
 
         // Sky program — single triangle covering the screen, fragment-shader-only atmospheric model.
-        uint sks = CompileShader(g, ShaderType.VertexShader, SkyVertexShaderSource);
-        uint skf = CompileShader(g, ShaderType.FragmentShader, SkyFragmentShaderSource);
-        skyProgram = g.CreateProgram();
-        g.AttachShader(skyProgram, sks);
-        g.AttachShader(skyProgram, skf);
-        g.LinkProgram(skyProgram);
+        (skyProgram, uint sks, uint skf) = TakeProgram(g, SkyVertexShaderSource, SkyFragmentShaderSource);
         g.GetProgram(skyProgram, ProgramPropertyARB.LinkStatus, out int skyLinked);
         if (skyLinked == 0)
         {
@@ -10360,12 +10424,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // Star program — catalog point sprites for the night sky. Own VAO/VBO; the VBO is filled lazily by
         // EnsureStarBuffer (one (dir.xyz, mag) record per above-horizon star). The attribute layout is set up
         // now against starVbo so later re-uploads only need a BufferData, not a re-bind of the pointers.
-        uint stv = CompileShader(g, ShaderType.VertexShader, StarVertexShaderSource);
-        uint stf = CompileShader(g, ShaderType.FragmentShader, StarFragmentShaderSource);
-        starProgram = g.CreateProgram();
-        g.AttachShader(starProgram, stv);
-        g.AttachShader(starProgram, stf);
-        g.LinkProgram(starProgram);
+        (starProgram, uint stv, uint stf) = TakeProgram(g, StarVertexShaderSource, StarFragmentShaderSource);
         g.GetProgram(starProgram, ProgramPropertyARB.LinkStatus, out int starLinked);
         if (starLinked == 0)
         {
@@ -10393,12 +10452,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 
         // Moon program — a single phased-disc point sprite (no VAO/VBO of its own; the draw binds skyVao and the
         // vertex shader positions the point from the uMoonDir uniform).
-        uint mvs = CompileShader(g, ShaderType.VertexShader, MoonVertexShaderSource);
-        uint mfs = CompileShader(g, ShaderType.FragmentShader, MoonFragmentShaderSource);
-        moonProgram = g.CreateProgram();
-        g.AttachShader(moonProgram, mvs);
-        g.AttachShader(moonProgram, mfs);
-        g.LinkProgram(moonProgram);
+        (moonProgram, uint mvs, uint mfs) = TakeProgram(g, MoonVertexShaderSource, MoonFragmentShaderSource);
         g.GetProgram(moonProgram, ProgramPropertyARB.LinkStatus, out int moonLinked);
         if (moonLinked == 0)
         {
@@ -10418,12 +10472,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 
         // Post-process program — fullscreen pass-through (foundation for bloom / god rays). Reuses the
         // fullscreen triangle above (skyVao) for its draw.
-        uint pvs = CompileShader(g, ShaderType.VertexShader, PostVertexShaderSource);
-        uint pfs = CompileShader(g, ShaderType.FragmentShader, PostFragmentShaderSource);
-        postProgram = g.CreateProgram();
-        g.AttachShader(postProgram, pvs);
-        g.AttachShader(postProgram, pfs);
-        g.LinkProgram(postProgram);
+        (postProgram, uint pvs, uint pfs) = TakeProgram(g, PostVertexShaderSource, PostFragmentShaderSource);
         g.GetProgram(postProgram, ProgramPropertyARB.LinkStatus, out int postLinked);
         if (postLinked == 0)
         {
@@ -10464,12 +10513,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         hazeStrengthLoc = g.GetUniformLocation(hazeProgram, "uHazeStrength");
 
         // Shadow depth program — depth-only pass for Cascaded Shadow Maps (own vertex/fragment shaders).
-        uint shvs = CompileShader(g, ShaderType.VertexShader, ShadowDepthVertexShaderSource);
-        uint shfs = CompileShader(g, ShaderType.FragmentShader, ShadowDepthFragmentShaderSource);
-        shadowDepthProgram = g.CreateProgram();
-        g.AttachShader(shadowDepthProgram, shvs);
-        g.AttachShader(shadowDepthProgram, shfs);
-        g.LinkProgram(shadowDepthProgram);
+        (shadowDepthProgram, uint shvs, uint shfs) = TakeProgram(g, ShadowDepthVertexShaderSource, ShadowDepthFragmentShaderSource);
         g.GetProgram(shadowDepthProgram, ProgramPropertyARB.LinkStatus, out int shadowLinked);
         if (shadowLinked == 0)
         {
@@ -10488,12 +10532,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         shadowIsBaseSkinLoc = g.GetUniformLocation(shadowDepthProgram, "uIsBaseSkin");
 
         // Cloud-layer program — horizontal quad at altitude, fBm-alpha "sea of clouds".
-        uint cvs = CompileShader(g, ShaderType.VertexShader, CloudLayerVertexShaderSource);
-        uint cfs = CompileShader(g, ShaderType.FragmentShader, CloudLayerFragmentShaderSource);
-        cloudProgram = g.CreateProgram();
-        g.AttachShader(cloudProgram, cvs);
-        g.AttachShader(cloudProgram, cfs);
-        g.LinkProgram(cloudProgram);
+        (cloudProgram, uint cvs, uint cfs) = TakeProgram(g, CloudLayerVertexShaderSource, CloudLayerFragmentShaderSource);
         g.GetProgram(cloudProgram, ProgramPropertyARB.LinkStatus, out int cloudLinked);
         if (cloudLinked == 0)
         {
@@ -10561,12 +10600,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         g.BindVertexArray(0);
 
         // Line ribbon program (reuses the same fragment shader).
-        uint lvs = CompileShader(g, ShaderType.VertexShader, LineVertexShaderSource);
-        uint lfs = CompileShader(g, ShaderType.FragmentShader, FragmentShaderSource);
-        lineProgram = g.CreateProgram();
-        g.AttachShader(lineProgram, lvs);
-        g.AttachShader(lineProgram, lfs);
-        g.LinkProgram(lineProgram);
+        (lineProgram, uint lvs, uint lfs) = TakeProgram(g, LineVertexShaderSource, FragmentShaderSource);
         g.GetProgram(lineProgram, ProgramPropertyARB.LinkStatus, out int lineLinked);
         if (lineLinked == 0)
         {

@@ -65,7 +65,7 @@ public sealed class StartupStallContractTests
     {
         string body = MethodBody(RendererSource(), "public bool WarmUp()");
 
-        Regex.IsMatch(body, @"if \(ParallelShaderCompile\(gl\) && !TerrainLinkComplete\(gl\)\)\s*\{\s*return true;").Should().BeTrue();
+        Regex.IsMatch(body, @"if \(ParallelShaderCompile\(gl\) && !\(TerrainLinkComplete\(gl\) && smallProgramsSubmitted && PrelinkedProgramsComplete\(gl\)\)\)\s*\{\s*return true;").Should().BeTrue();
     }
 
     [Fact]
@@ -103,6 +103,33 @@ public sealed class StartupStallContractTests
         string body = MethodBody(RendererSource(), "public bool WarmUp()");
 
         Regex.IsMatch(body, @"if \(programReady\)\s*\{[^}]*EnsureForestProgram\(gl\);[^}]*return false;\s*\}[\s\S]*EnsureProgram\(gl\);\s*return true;").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Should_submit_the_small_programs_with_the_terrain_program_and_wait_for_them_without_blocking()
+    {
+        string source = RendererSource();
+        string submit = MethodBody(source, "private void SubmitSmallPrograms(GL g)");
+        string warmUp = MethodBody(source, "public bool WarmUp()");
+        string ensure = MethodBody(source, "private void EnsureProgram(GL g)");
+
+        (submit.Contains("foreach ((string vsSource, string fsSource) in PrelinkedSources)", StringComparison.Ordinal)
+            && Regex.IsMatch(warmUp, @"SubmitTerrainProgram\(gl\);\s*\}\s*else if \(!smallProgramsSubmitted && ParallelShaderCompile\(gl\)\)\s*\{\s*SubmitSmallPrograms\(gl\);")
+            && !ensure.Contains("g.LinkProgram(", StringComparison.Ordinal)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Should_list_every_program_EnsureProgram_takes_in_the_prelinked_table()
+    {
+        string source = RendererSource();
+        string table = Regex.Match(source, @"PrelinkedSources =\s*\[(?<rows>[\s\S]*?)\];").Groups["rows"].Value;
+        string ensure = MethodBody(source, "private void EnsureProgram(GL g)");
+
+        var taken = Regex.Matches(ensure, @"TakeProgram\(g, (\w+), (\w+)\)").Select(m => $"({m.Groups[1].Value}, {m.Groups[2].Value})")
+            .Concat(Regex.Matches(ensure, @"BuildPostProgram\(g, (\w+),").Select(m => $"(PostVertexShaderSource, {m.Groups[1].Value})"))
+            .ToList();
+
+        taken.Should().NotBeEmpty().And.OnlyContain(pair => table.Contains(pair, StringComparison.Ordinal));
     }
 
     [Fact]
