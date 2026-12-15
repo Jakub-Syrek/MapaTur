@@ -1297,14 +1297,15 @@ coverage in the halo to transition to the adjacent campaign. Never restart a ram
 edge. Rebuild the affected packs and det1m offline, verify before switching and keep the previous
 generation intact through the owner sweep. No change to render queues, residency or memory budgets.
 
-The reproducible Tatry build uses the following three commands. Run them from the repository root.
+The reproducible Tatry build uses the following commands. Run them from the repository root.
 `$live` is the AppData `dem/ortho-detail/tatry` directory. `$master` is the repository's
-`dem/ortho-detail/tatry`. Choose two new, separate directories for `$work` and `$overlay`.
+`dem/ortho-detail/tatry`. Choose new, separate directories for `$work`, `$joined` and `$overlay`.
 
 ```powershell
 python testdata/maps/ortho_repair.py --live $live --master $master --stage $work --workers 8
 python testdata/maps/ortho_repair.py --compose --live $live --master $master --stage $work --workers 6
-python testdata/maps/ortho_join.py --live $live --master $master --stage $work --output $overlay --workers 10
+python testdata/maps/ortho_join.py --live $live --master $master --stage $work --output $joined --workers 10
+python testdata/maps/ortho_edge.py --live $live --master $master --stage $work --joined $joined --output $overlay --workers 8
 python dev/p1-det25-stage-audit.py "$overlay/det25" "$live/det25" --full
 python -m unittest discover -s testdata/maps/tests
 ```
@@ -1332,6 +1333,13 @@ python -m unittest discover -s testdata/maps/tests
 4. On WMS-only parents apply the original footprint after blending. This last mask must
    come from the unmodified sources because a colour ramp can conceal the white fill at
    its outer edge. Skip SK, all derived parents and the three incomplete sites.
+5. Match the fine side of the actual coverage perimeter to the finished underlying
+   imagery. The first six EXE checks showed that removing fill alone left an exposure
+   step where the finer photo cut off in the middle of a parent. Use a 20 cm proxy
+   and a one-child halo to measure the local difference on covered pixels. Ramp the
+   low-frequency difference over 18 m. Apply only the offset to the 5 cm texture.
+   Reduce positive gain on neutral highlights above 232, keeping the brightest textured
+   pixels below pure white. Preserve alpha and black NoData seeds. Copy det25 unchanged.
 
 The result is a **sparse replacement** for both levels. `_wms-derived-pending.txt` is the
 5,128-parent audit population. Other files include previously derived neighbours, campaign
@@ -1360,13 +1368,13 @@ camera poses in the EXE. The full audit uses 8 px strips and the intersection of
 both sides in both versions. Compare its results only with the same population and method.
 
 **2026-12-14 data QA.** The working directory under `$master/ortho-repair` contains the
-intermediate `source-v1` and final overlay `source-v3`. Recomputed 5,128 complete parents
+intermediate `source-v1`, joined `source-v3` and complete overlay `source-v5`. Recomputed 5,128 complete parents
 and rechecked 652 older ones. Pixel comparisons confirmed 202,057,060 newly transparent
 samples across 1,837 GUGiK tiles with the source RGB preserved in the coverage pass. The
 exposure pass changed 7,575 fine tiles with identical alpha. The independent census of
 21,067 WMS-only parents found 139 more white margins, including 231/151, 231/157 and 230/158.
 After masking, none of those 139 retained an opaque pixel with all channels ≥250.
-Final replacement counts are 9,267 det05 and 6,271 det25. The 25 cm set consists of 5,128
+Before the fine edge pass the counts were 9,267 det05 and 6,271 det25. The 25 cm set consists of 5,128
 new parents, 781 historical derived parents and 362 WMS neighbours or margins.
 
 On 715 comparable external pairs the median absolute difference in strip luminance was
@@ -1376,3 +1384,10 @@ The largest internal increase was at 159/136 to 160/136. The mean immediate colu
 was 2.52 there, much smaller than the strip change. For 433 measured line sections at
 25 cm, the median absolute mean channel step across the line fell from 15.61 to 1.15,
 p95 from 38.74 to 3.75. The baseline here is the coverage pass before exposure matching.
+
+The final 5 cm pass changed 4,350 perimeter tiles in 216 packs, bringing the fine overlay
+to 11,263 tiles. It preserved alpha and hidden RGB, added no pure-white pixels and copied
+all 6,271 coarse tiles and their manifest byte for byte. On 2,028 masked tiles with at least
+150 comparable samples within 25 cm of the visible edge, the absolute difference between
+mean RGB intensity and the underlying 25 cm image fell from 28.17 to 0.63 at the median
+and from 62.87 to 5.07 at p95. The count above 15 fell from 1,498 to 1.
