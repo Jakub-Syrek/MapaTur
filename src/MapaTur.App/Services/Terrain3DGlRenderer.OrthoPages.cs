@@ -133,7 +133,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer
 
     private long DetailAllowance(long baseBytes)
     {
-        int slices = det1mLoaded?.Slices.Count ?? (Det1mPackDir is null ? 0 : oneMetreIndex?.Cells.Count ?? 0);
+        int slices = det1mGrid?.Cells.Count ?? (Det1mPackDir is null ? 0 : oneMetreIndex?.Cells.Count ?? 0);
         long oneMetre = (long)slices * Bc1MipChain.ByteSize(4096);
         baseBytes = Math.Max(baseBytes, plannedBaseBytes);
         long transfer = UploadPboRingDepth * (long)OrthoUploadBytesPerChunk;

@@ -4596,17 +4596,16 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     /// <summary>Katalog pakietów det1m (`opk/det1m`). Null = warstwa wyłączona.</summary>
     public string? Det1mPackDir { get; set; }
 
-    private sealed record Det1mLoad(
-        int PiMin, int PjMin, int GridW, int GridH,
-        List<(int Pi, int Pj, byte[] Chain, ulong CovBits)> Slices,
+    private sealed record Det1mGrid(
+        int PiMin, int PjMin, int GridW, int GridH, IReadOnlyList<(int Ci, int Cj)> Cells,
         MapaTur.Domain.Geography.MapBounds GridGeo);
 
     private uint det1mArrayTexture;
     private uint det1mCovTexture;
-    private bool det1mKicked;
     private bool det1mReady;
-    private Task<Det1mLoad?>? det1mLoadTask;
-    private Det1mLoad? det1mLoaded;
+    private Det1mGrid? det1mGrid;
+    private MapaTur.Application.Terrain.ComposedSliceStream? det1mStream;
+    private byte[]? det1mCovPix;
     private int det1mUploadCursor;
     private readonly int[] det1mSliceIdx = new int[160];
     private int det1mSamplerLoc = -1, det1mCovLoc = -1, useDet1mLoc = -1,
@@ -4622,7 +4621,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private static readonly double Det25TileDlon = Det25Lattice.Dlon;
     private static readonly double Det25TileDlat = Det25Lattice.Dlat;
 
-    private static Det1mLoad? LoadDet1mPacks(string dir, OrthoPackIndex? idx)
+    private static Det1mGrid? PlanDet1m(string dir, OrthoPackIndex? idx)
     {
         if (idx is null || idx.Cells.Count == 0)
         {
@@ -4639,40 +4638,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             return null;
         }
 
-        var slices = new List<(int, int, byte[], ulong)>(idx.Cells.Count);
-        int chainSize = MapaTur.Application.Terrain.Bc1MipChain.ByteSize(4096);
-        foreach (OrthoPackIndex.CellEntry c in idx.Cells)
-        {
-            using OrthoPagePack? pack = OrthoPagePack.Open(System.IO.Path.Combine(dir, $"{c.Ci}_{c.Cj}.opk"), 4096);
-            if (pack is null)
-            {
-                Log.Warning("[Det1m] pakiet ({Pi},{Pj}) nie otwiera się — pomijam (baza pokryje)", c.Ci, c.Cj);
-                continue;
-            }
-
-            // Kompozycja przez Det1mChainComposer (2026-08-27): czytnik rozumie ogon kompaktowy L2↓
-            // (po migracji compact-tail) ORAZ legacy L1↓, a poziom 1 celi kafluje z mip1 stron —
-            // stara pętla zakładała wyłącznie L1↓ i po cichu odrzucała KAŻDĄ zmigrowaną celę
-            // (tailOk=false dla 87/87 → warstwa martwa bez logu).
-            byte[] chain = new byte[chainSize];
-            if (!MapaTur.Application.Terrain.Det1mChainComposer.TryCompose(pack, 4096, chain, out ulong cov))
-            {
-                Log.Warning("[Det1m] pakiet ({Pi},{Pj}) bez poprawnego ogona — pomijam (baza pokryje)", c.Ci, c.Cj);
-                continue;
-            }
-
-            if (cov != 0)
-            {
-                slices.Add((c.Ci, c.Cj, chain, cov));
-            }
-        }
-
-        if (slices.Count == 0)
-        {
-            Log.Warning("[Det1m] {N} cel w indeksie, 0 zdatnych — warstwa wyłączona (baza pokrywa)", idx.Cells.Count);
-            return null;
-        }
-
         // Geo AABB siatki z mapowania kafli det25 (anchor 19.5/49.4 — spójny z pipeline'em danych):
         // pakiet = 32×32 kafli det25.
         double lon0 = OrthoDetailGrid.GridLon0 + (piMin * 32 * Det25TileDlon);
@@ -4682,59 +4647,76 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         var geo = new MapaTur.Domain.Geography.MapBounds(
             new MapaTur.Domain.Geography.GeoPoint(lat0, lon0),
             new MapaTur.Domain.Geography.GeoPoint(lat1, lon1));
-        Log.Information("[Det1m] wczytano {N} pakietów, siatka {W}×{H}", slices.Count, gridW, gridH);
-        return new Det1mLoad(piMin, pjMin, gridW, gridH, slices, geo);
+        return new Det1mGrid(piMin, pjMin, gridW, gridH, idx.Cells.Select(c => (c.Ci, c.Cj)).ToList(), geo);
     }
 
-    // Per frame: kick → harvest (alokacja po sprawdzeniu limitów GPU + log realnego VRAM) → budżetowany
-    // upload przez ring PBO (jeden slice na klatkę trzyma się budżetu 6 ms). Wołane ze StreamOrthoDetail.
+    // Runs on the stream's worker. Kompozycja przez Det1mChainComposer (2026-08-27): czytnik rozumie ogon
+    // kompaktowy L2↓ ORAZ legacy L1↓; a cell that does not open or has no valid tail is skipped (baza pokryje).
+    private static bool ComposeDet1mSlice(string dir, int ci, int cj, byte[] chain, out ulong coverage)
+    {
+        coverage = 0;
+        using OrthoPagePack? pack = OrthoPagePack.Open(System.IO.Path.Combine(dir, $"{ci}_{cj}.opk"), 4096);
+        if (pack is null)
+        {
+            Log.Warning("[Det1m] pakiet ({Pi},{Pj}) nie otwiera się — pomijam (baza pokryje)", ci, cj);
+            return false;
+        }
+
+        if (!MapaTur.Application.Terrain.Det1mChainComposer.TryCompose(pack, 4096, chain, out coverage))
+        {
+            Log.Warning("[Det1m] pakiet ({Pi},{Pj}) bez poprawnego ogona — pomijam (baza pokryje)", ci, cj);
+            return false;
+        }
+
+        return true;
+    }
+
+    private void DisableDet1m(GL gl)
+    {
+        det1mStream?.Dispose();
+        det1mStream = null;
+        det1mCovPix = null;
+        if (det1mArrayTexture != 0) { GlTrack.DeleteTexture(gl, det1mArrayTexture); det1mArrayTexture = 0; }
+        det1mGrid = null;
+        Det1mPackDir = null; // twardy fallback: warstwy nie ma, baza pokrywa — nie ponawiamy co klatkę
+    }
+
+    // Per frame: plan → alokacja (po sprawdzeniu limitów GPU + log realnego VRAM) → budżetowany upload przez
+    // ring PBO, jeden slice na klatkę. The slices come from a ComposedSliceStream: two reusable buffers, the
+    // worker composes the next cell only when the frame thread has returned one. Nothing of the layer stays
+    // in managed memory once it is on the GPU; after a context loss the stream simply runs again from disk.
     private unsafe void PumpDet1m(GL gl)
     {
-        if (Det1mPackDir is null || killLayers.Contains("det1m"))
+        if (Det1mPackDir is null || det1mReady || killLayers.Contains("det1m"))
         {
             return;
         }
 
-        if (!det1mKicked)
+        if (det1mGrid is null)
         {
-            det1mKicked = true;
-            string dir = Det1mPackDir;
-            det1mLoadTask = Task.Run(() => LoadDet1mPacks(dir, oneMetreIndex));
-        }
-
-        if (det1mLoaded is null && det1mLoadTask is { IsCompleted: true } t)
-        {
-            det1mLoadTask = null;
-            det1mLoaded = t.IsCompletedSuccessfully ? t.Result : null;
-            if (det1mLoaded is null)
+            det1mGrid = PlanDet1m(Det1mPackDir, oneMetreIndex);
+            if (det1mGrid is null)
             {
-                if (t.Exception is not null)
-                {
-                    // 2026-08-27: fault taska ginął bezgłośnie — tak właśnie martwa warstwa det1m
-                    // przez tygodnie uchodziła za „działającą”. Każdy powód wyłączenia MUSI być w logu.
-                    Log.Error(t.Exception.GetBaseException(), "[Det1m] ładowanie padło wyjątkiem — warstwa wyłączona");
-                }
-
-                Det1mPackDir = null; // twardy fallback: warstwy nie ma, baza pokrywa — nie ponawiamy co klatkę
+                Det1mPackDir = null;
                 return;
             }
         }
 
-        // Alokacja GPU (także po utracie kontekstu — tekstury giną, det1mLoaded w RAM zostaje).
-        if (det1mLoaded is not null && det1mArrayTexture == 0)
+        // Alokacja GPU (także po utracie kontekstu — tekstury giną, strumień startuje od nowa).
+        if (det1mArrayTexture == 0)
         {
             // WARUNEK TESTU 2: limity GPU/ANGLE PRZED alokacją + raport realnego VRAM (array + mipy).
             Span<int> maxTex = stackalloc int[1];
             Span<int> maxLayers = stackalloc int[1];
             gl.GetInteger(GLEnum.MaxTextureSize, maxTex);
             gl.GetInteger((GLEnum)0x88FF, maxLayers); // GL_MAX_ARRAY_TEXTURE_LAYERS
-            int layers = det1mLoaded.Slices.Count;
+            int layers = det1mGrid.Cells.Count;
             long vram = (long)layers * MapaTur.Application.Terrain.Bc1MipChain.ByteSize(4096);
             if (maxTex[0] < 4096 || maxLayers[0] < layers)
             {
                 Log.Warning("[Det1m] limit GPU (maxTex={T}, maxLayers={L}) < wymagane (4096, {N}) — warstwa wyłączona",
                     maxTex[0], maxLayers[0], layers);
-                det1mLoaded = null; Det1mPackDir = null;
+                DisableDet1m(gl);
                 return;
             }
 
@@ -4747,8 +4729,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             if (err != GLEnum.NoError)
             {
                 Log.Warning("[Det1m] TexStorage3D odmówił (GL 0x{E:X}) — warstwa wyłączona, baza pokrywa", (int)err);
-                GlTrack.DeleteTexture(gl, det1mArrayTexture); det1mArrayTexture = 0;
-                det1mLoaded = null; Det1mPackDir = null;
+                DisableDet1m(gl);
                 return;
             }
 
@@ -4756,52 +4737,32 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             gl.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
             gl.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
             gl.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+            gl.BindTexture(TextureTarget.Texture2DArray, 0);
 
-            // Maska pokrycia (R8, strona=512 m, filtrowana liniowo = miękki brzeg) + indeks slice'ów siatki.
             Array.Fill(det1mSliceIdx, -1);
-            int covW = det1mLoaded.GridW * 8, covH = det1mLoaded.GridH * 8;
-            byte[] covPix = new byte[covW * covH];
-            for (int s = 0; s < det1mLoaded.Slices.Count; s++)
-            {
-                (int pi, int pj, _, ulong bits) = det1mLoaded.Slices[s];
-                int gx = pi - det1mLoaded.PiMin, gy = pj - det1mLoaded.PjMin;
-                det1mSliceIdx[(gy * det1mLoaded.GridW) + gx] = s;
-                for (int b = 0; b < 64; b++)
-                {
-                    if ((bits & (1UL << b)) != 0)
-                    {
-                        int lx = b % 8, ly = b / 8;
-                        covPix[(((gy * 8) + ly) * covW) + ((gx * 8) + lx)] = 255;
-                    }
-                }
-            }
-
-            det1mCovTexture = GlTrack.GenTexture(gl);
-            gl.BindTexture(TextureTarget.Texture2D, det1mCovTexture);
-            fixed (byte* cp = covPix)
-            {
-                gl.TexImage2D(TextureTarget.Texture2D, 0, (int)InternalFormat.R8, (uint)covW, (uint)covH, 0,
-                    PixelFormat.Red, PixelType.UnsignedByte, cp);
-            }
-
-            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
-            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
-            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
-            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
-            gl.BindTexture(TextureTarget.Texture2D, 0);
+            det1mCovPix = new byte[det1mGrid.GridW * 8 * det1mGrid.GridH * 8];
             det1mUploadCursor = 0;
-            det1mReady = false;
+            string dir = Det1mPackDir;
+            det1mStream?.Dispose();
+            det1mStream = new MapaTur.Application.Terrain.ComposedSliceStream(
+                det1mGrid.Cells,
+                (int ci, int cj, byte[] chain, out ulong coverage) => ComposeDet1mSlice(dir, ci, cj, chain, out coverage),
+                MapaTur.Application.Terrain.Bc1MipChain.ByteSize(4096));
             Log.Information(
-                "[Det1m] array {Layers}×4096² BC1+mipy = {MB} MB VRAM (maxTex={T}, maxLayers={L}) + maska {Cw}×{Ch}",
-                layers, vram / (1024 * 1024), maxTex[0], maxLayers[0], covW, covH);
+                "[Det1m] array {Layers}×4096² BC1+mipy = {MB} MB VRAM (maxTex={T}, maxLayers={L}), siatka {W}×{H}",
+                layers, vram / (1024 * 1024), maxTex[0], maxLayers[0], det1mGrid.GridW, det1mGrid.GridH);
+        }
+
+        if (det1mStream is not { } stream || det1mCovPix is not { } covPix)
+        {
+            return;
         }
 
         // Budżetowany upload: jeden slice na klatkę (chain ~10,7 MB: level0 jednym chunkiem PBO, mipy drugim).
-        if (det1mLoaded is not null && det1mArrayTexture != 0 && det1mUploadCursor < det1mLoaded.Slices.Count
-            && (!usePages || !frameUploads.Exhausted))
+        if ((!usePages || !frameUploads.Exhausted) && stream.TryTake(out MapaTur.Application.Terrain.ComposedSlice slice))
         {
             EnsureUploadPbos(gl, (nuint)OrthoUploadBytesPerChunk);
-            (int _, int _, byte[] chain, _) = det1mLoaded.Slices[det1mUploadCursor];
+            byte[] chain = slice.Chain;
             gl.BindTexture(TextureTarget.Texture2DArray, det1mArrayTexture);
             bool staged = usePages && StageChunkInPbo(gl, chain, 0, chain.Length, UpDet1m);
             int off = 0;
@@ -4828,13 +4789,62 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 
             if (staged) { gl.BindBuffer(BufferTargetARB.PixelUnpackBuffer, 0); }
             gl.BindTexture(TextureTarget.Texture2DArray, 0);
-            det1mUploadCursor++;
-            if (det1mUploadCursor == det1mLoaded.Slices.Count)
+            stream.Return(chain); // the bytes are in the PBO or the texture: the worker may reuse the buffer
+
+            // Maska pokrycia (R8, strona=512 m, filtrowana liniowo = miękki brzeg) + indeks slice'ów siatki.
+            int gx = slice.Ci - det1mGrid.PiMin, gy = slice.Cj - det1mGrid.PjMin;
+            int covW = det1mGrid.GridW * 8;
+            det1mSliceIdx[(gy * det1mGrid.GridW) + gx] = det1mUploadCursor;
+            for (int b = 0; b < 64; b++)
             {
-                det1mReady = true;
-                Log.Information("[Det1m] REZYDENTNE: {N}/{N} slice'ów wgranych — warstwa żywa", det1mUploadCursor);
+                if ((slice.Coverage & (1UL << b)) != 0)
+                {
+                    covPix[(((gy * 8) + (b / 8)) * covW) + ((gx * 8) + (b % 8))] = 255;
+                }
             }
+
+            det1mUploadCursor++;
         }
+
+        if (!stream.Completed)
+        {
+            return;
+        }
+
+        if (stream.Fault is { } fault)
+        {
+            // 2026-08-27: fault taska ginął bezgłośnie — tak właśnie martwa warstwa det1m przez tygodnie
+            // uchodziła za „działającą”. Każdy powód wyłączenia MUSI być w logu.
+            Log.Error(fault, "[Det1m] ładowanie padło wyjątkiem — warstwa wyłączona");
+            DisableDet1m(gl);
+            return;
+        }
+
+        if (det1mUploadCursor == 0)
+        {
+            Log.Warning("[Det1m] {N} cel w indeksie, 0 zdatnych — warstwa wyłączona (baza pokrywa)", det1mGrid.Cells.Count);
+            DisableDet1m(gl);
+            return;
+        }
+
+        det1mCovTexture = GlTrack.GenTexture(gl);
+        gl.BindTexture(TextureTarget.Texture2D, det1mCovTexture);
+        fixed (byte* cp = covPix)
+        {
+            gl.TexImage2D(TextureTarget.Texture2D, 0, (int)InternalFormat.R8, (uint)(det1mGrid.GridW * 8), (uint)(det1mGrid.GridH * 8), 0,
+                PixelFormat.Red, PixelType.UnsignedByte, cp);
+        }
+
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        gl.BindTexture(TextureTarget.Texture2D, 0);
+        stream.Dispose();
+        det1mStream = null;
+        det1mCovPix = null;
+        det1mReady = true;
+        Log.Information("[Det1m] REZYDENTNE: {N}/{Cells} slice'ów wgranych — warstwa żywa", det1mUploadCursor, det1mGrid.Cells.Count);
     }
 
     // H1 (2026-07-23): PIXEL_UNPACK PBO ring for the det05 strip uploads. TexSubImage3D from CLIENT memory
@@ -5972,13 +5982,13 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 
     private unsafe void BindDet1mOncePerFrame(GL gl, TerrainMesh3D anchorMesh)
     {
-        if (!det1mReady || det1mLoaded is null || det1mUniformsTick == det25FrameTick)
+        if (!det1mReady || det1mGrid is null || det1mUniformsTick == det25FrameTick)
         {
             return;
         }
 
         det1mUniformsTick = det25FrameTick;
-        MapaTur.Domain.Geography.MapBounds b = det1mLoaded.GridGeo;
+        MapaTur.Domain.Geography.MapBounds b = det1mGrid.GridGeo;
         Vector3 sw = anchorMesh.GeoToWorld(b.SouthWest, 0f);
         Vector3 ne = anchorMesh.GeoToWorld(b.NorthEast, 0f);
         float minX = MathF.Min(sw.X, ne.X), maxX = MathF.Max(sw.X, ne.X);
@@ -5992,7 +6002,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         gl.Uniform1(det1mCovLoc, 15);
         gl.Uniform2(det1mMinXyLoc, minX, maxY);
         gl.Uniform2(det1mInvSizeLoc, 1f / MathF.Max(1f, maxX - minX), 1f / MathF.Max(1f, maxY - minY));
-        gl.Uniform2(det1mGridDimLoc, det1mLoaded.GridW, det1mLoaded.GridH);
+        gl.Uniform2(det1mGridDimLoc, det1mGrid.GridW, det1mGrid.GridH);
         fixed (int* p = det1mSliceIdx)
         {
             gl.Uniform1(det1mSliceIdxLoc, 160, p);
@@ -6245,6 +6255,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             det1mMinXyLoc = -1; det1mInvSizeLoc = -1; det1mGridDimLoc = -1; det1mSliceIdxLoc = -1;
             det1mDebugLoc = -1;
             det1mArrayTexture = 0; det1mCovTexture = 0; det1mReady = false; det1mUploadCursor = 0; // kontekst padł — realokacja w PumpDet1m
+            det1mStream?.Dispose(); det1mStream = null; // its slices belonged to the lost array
             detailDebugBoundsLocation = -1;
             det25EyeXyLocation = -1;
             det25FadeInnerLocation = -1;
@@ -12827,7 +12838,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // A full mesh queue previously spent all six milliseconds on every paint.
         // Share the transfer window as soon as the first photo is waiting to upload.
         bool photosPending = pageJobs.Count > 0 || orthoUploadQueue.Count > 0
-            || (det1mLoaded is not null && !det1mReady);
+            || (det1mStream is not null && !det1mReady);
         double limit = usePages ? frameUploads.MeshAllowance(photosPending) : TileUploadBudgetMsPerFrame;
         double start = frameClock.Elapsed.TotalMilliseconds;
         long uploadedBytes = 0;
@@ -15406,6 +15417,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         }
 
         det25ArrayTexture = det1mArrayTexture = det1mCovTexture = 0;
+        det1mStream?.Dispose();
+        det1mStream = null;
         pageJobs.Clear();
         pageRequests.Clear();
         coarseReader = fineReader = null;
