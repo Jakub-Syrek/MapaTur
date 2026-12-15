@@ -3054,11 +3054,18 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     // kept so textures survive a GL context loss. Uploaded lazily on the GL thread.
     private sealed class OrthoTile
     {
+        // A packed (BC1 sidecar) tile keeps only where its chain is. The 179 MB chain is read on a worker
+        // when the tile is about to upload and dropped when the upload ends (measured 2026-12-15: eight
+        // chains held for the session = 1.43 GB of managed memory).
+        public string? PackedSource;
+        public int PackedBytes;
         public byte[]? Packed;
+        public Task<byte[]?>? PackedLoad;
         public int PackedLevel;
         public int PackedOffset;
         public Vector2 UvScale = Vector2.One;
-        public long StorageBytes => Packed?.LongLength ?? OrthoVramBudget.CellResidentBytes(Width, Height);
+        public bool IsPacked => PackedSource is not null;
+        public long StorageBytes => IsPacked ? PackedBytes : OrthoVramBudget.CellResidentBytes(Width, Height);
         public required byte[] Rgba; // bytes at the CURRENTLY uploaded (or about-to-be-uploaded) resolution
         public int Width;
         public int Height;
@@ -9268,7 +9275,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             }
 
             OrthoTile t = orthoTiles[idx];
-            if (t.Packed is not null) { continue; } // all mips resident, GPU selects the footprint
+            if (t.IsPacked) { continue; } // all mips resident, GPU selects the footprint
 
             // Harvest a finished off-thread far-tier compute into the cell's persistent cache. A faulted
             // task is dropped (the scheduler will simply request the compute again next frame).
@@ -9333,6 +9340,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             }
 
             ResetStagingUpload(g, tile);
+            tile.Packed = null; // an evicted cell holds no chain; a load still running is simply dropped
+            tile.PackedLoad = null;
             orthoUploadQueue.Remove(idx);
         }
 
@@ -9479,9 +9488,10 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
                 continue;
             }
 
-            if (tile.Packed is not null)
+            if (tile.IsPacked)
             {
-                if (!UploadBaseStrips(g, tile, start)) { break; }
+                if (!TryGetPackedChain(tile) || !UploadBaseStrips(g, tile, start)) { break; }
+                tile.Packed = null; // on the GPU now; a later re-upload reads the sidecar again
             }
             else
             {

@@ -8922,7 +8922,7 @@ public partial class Terrain3DView : ContentView
     // re-uploads from memory instead of decoding the large PNGs from disk every time.
     private string? cachedOrthoSignature;
     private string? packedBaseSignature;
-    private Task<MapaTur.Infrastructure.Terrain.OrthoBasePack[]?>? packedBaseTask;
+    private Task<MapaTur.Infrastructure.Terrain.OrthoBasePackInfo[]?>? packedBaseTask;
     private List<(byte[] Rgba, int Width, int Height)>? cachedOrthoDecoded;
 
     // Forest (instanced trees) placed once per mesh from the DEM + ortho frame, cached by the tiles
@@ -9284,10 +9284,11 @@ public partial class Terrain3DView : ContentView
             string[] ordered = paths.ToArray();
             packedBaseTask = Task.Run(() =>
             {
-                var packs = new MapaTur.Infrastructure.Terrain.OrthoBasePack[ordered.Length];
+                // Headers only: the renderer reads each chain when the cell uploads and drops it after.
+                var packs = new MapaTur.Infrastructure.Terrain.OrthoBasePackInfo[ordered.Length];
                 for (int i = 0; i < ordered.Length; i++)
                 {
-                    if (MapaTur.Infrastructure.Terrain.OrthoBasePack.TryLoad(ordered[i]) is not { } pack)
+                    if (MapaTur.Infrastructure.Terrain.OrthoBasePack.TryProbe(ordered[i]) is not { } pack)
                     {
                         Serilog.Log.Warning("[OrthoBase] Incomplete BC1 base, using the PNG set");
                         return null;

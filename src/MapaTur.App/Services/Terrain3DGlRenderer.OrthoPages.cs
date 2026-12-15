@@ -664,16 +664,17 @@ internal sealed unsafe partial class Terrain3DGlRenderer
         return g.GetError() == GLEnum.NoError;
     }
 
-    public void SetPackedBase(IReadOnlyList<OrthoBasePack> packs)
+    public void SetPackedBase(IReadOnlyList<OrthoBasePackInfo> packs)
     {
         pendingOrthoRelease.AddRange(orthoTiles);
         orthoTiles.Clear();
         orthoUploadQueue.Clear();
-        foreach (OrthoBasePack pack in packs)
+        foreach (OrthoBasePackInfo pack in packs)
         {
             orthoTiles.Add(new OrthoTile
             {
-                Rgba = Array.Empty<byte>(), MasterRgba = Array.Empty<byte>(), Packed = pack.Chain,
+                Rgba = Array.Empty<byte>(), MasterRgba = Array.Empty<byte>(),
+                PackedSource = pack.SourcePath, PackedBytes = pack.ChainBytes,
                 Width = pack.StorageWidth, Height = pack.StorageHeight, MasterWidth = pack.Width, MasterHeight = pack.Height,
                 UvScale = new Vector2((float)pack.Width / pack.StorageWidth, (float)pack.Height / pack.StorageHeight),
                 UploadedCapPx = OrthoDistanceTier.NearCapPx,
@@ -682,6 +683,37 @@ internal sealed unsafe partial class Terrain3DGlRenderer
 
         orthoDirty = true;
         Log.Information("[OrthoBase] BC1 + offline mips, cells={Count}", packs.Count);
+    }
+
+    // True when the tile's chain is in memory. Otherwise the sidecar is being read on a worker (one tile at a
+    // time: the upload queue waits at its head) and the caller tries again on a later frame. A sidecar that
+    // no longer loads sends the whole set back to the PNG path, like any other packed-base failure.
+    private bool TryGetPackedChain(OrthoTile tile)
+    {
+        if (tile.Packed is not null) { return true; }
+        // Path switched off (a failure was reported, or the A/B key): the PNG set is on its way, so no
+        // sidecar read and no second warning while these cells wait to be replaced.
+        if (!UsePackedBase)
+        {
+            tile.PackedLoad = null;
+            return false;
+        }
+
+        string source = tile.PackedSource!;
+        tile.PackedLoad ??= Task.Run(() => OrthoBasePack.TryLoad(source)?.Chain);
+        if (!tile.PackedLoad.IsCompleted) { return false; }
+        Task<byte[]?> done = tile.PackedLoad;
+        tile.PackedLoad = null;
+        tile.Packed = done.IsCompletedSuccessfully ? done.Result : null;
+        if (tile.Packed is null || tile.Packed.Length != tile.PackedBytes)
+        {
+            Log.Warning("[OrthoBase] sidecar of {Source} no longer loads, using the PNG set", source);
+            tile.Packed = null;
+            PackedBaseFailed = true;
+            return false;
+        }
+
+        return true;
     }
 
     private bool UploadBaseStrips(GL g, OrthoTile tile, double start)

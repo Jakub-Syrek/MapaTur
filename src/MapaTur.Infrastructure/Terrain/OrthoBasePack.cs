@@ -34,6 +34,50 @@ public sealed class OrthoBasePack
 
     public static string GetSidecarPath(string sourcePath) => sourcePath + ".obp1";
 
+    /// <summary>
+    /// Reads the sidecar's header only: its size and whether it still belongs to the source. Null for a
+    /// missing, stale or wrongly sized sidecar. The pixel pages are not read, so their digests are not
+    /// checked here; <see cref="TryLoad"/> does that when the chain is needed.
+    /// </summary>
+    public static OrthoBasePackInfo? TryProbe(string sourcePath)
+    {
+        try
+        {
+            using var stream = File.Open(GetSidecarPath(sourcePath), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            if (stream.Length < HeaderBytes || reader.ReadUInt32() != Magic)
+            {
+                return null;
+            }
+
+            int width = reader.ReadInt32();
+            int height = reader.ReadInt32();
+            int count = reader.ReadInt32();
+            long sourceBytes = reader.ReadInt64();
+            long sourceTicks = reader.ReadInt64();
+            if (!HasValidDimensions(width, height) || (count & AlignedLayout) == 0
+                || !MatchesSource(sourcePath, sourceBytes, sourceTicks))
+            {
+                return null;
+            }
+
+            OrthoBaseLayout.Page[] pages = OrthoBaseLayout.GetPages(Align(width), Align(height));
+            int chainBytes = pages[^1].End;
+            return (count ^ AlignedLayout) == pages.Length
+                && stream.Length == HeaderBytes + (pages.Length * EntryBytes) + chainBytes
+                ? new OrthoBasePackInfo(sourcePath, width, height, Align(width), Align(height), chainBytes)
+                : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Returns null for a missing, stale or invalid sidecar. The source PNG is never decoded here.</summary>
     public static OrthoBasePack? TryLoad(string sourcePath)
     {

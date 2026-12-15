@@ -100,6 +100,46 @@ public sealed class OrthoBasePackTests : IDisposable
     }
 
     [Fact]
+    public void Should_probe_the_size_of_a_valid_sidecar_without_its_pixels()
+    {
+        string source = CreateSource();
+        OrthoBasePack.Bake(source, new byte[10 * 7 * 4], 10, 7);
+        OrthoBasePack pack = OrthoBasePack.TryLoad(source)!;
+
+        OrthoBasePackInfo? info = OrthoBasePack.TryProbe(source);
+
+        Assert.Equal(
+            new OrthoBasePackInfo(source, 10, 7, pack.StorageWidth, pack.StorageHeight, pack.Chain.Length), info);
+    }
+
+    [Fact]
+    public void Should_not_probe_a_missing_sidecar()
+    {
+        Assert.Null(OrthoBasePack.TryProbe(CreateSource()));
+    }
+
+    [Fact]
+    public void Should_not_probe_a_truncated_sidecar()
+    {
+        string source = CreateSource();
+        OrthoBasePack.Bake(source, new byte[10 * 7 * 4], 10, 7);
+        string sidecar = OrthoBasePack.GetSidecarPath(source);
+        File.WriteAllBytes(sidecar, File.ReadAllBytes(sidecar)[..^1]);
+
+        Assert.Null(OrthoBasePack.TryProbe(source));
+    }
+
+    [Fact]
+    public void Should_not_probe_a_sidecar_of_a_changed_source()
+    {
+        string source = CreateSource();
+        OrthoBasePack.Bake(source, new byte[10 * 7 * 4], 10, 7);
+        File.AppendAllText(source, "x");
+
+        Assert.Null(OrthoBasePack.TryProbe(source));
+    }
+
+    [Fact]
     public void Should_reject_missing_sidecar()
     {
         string source = CreateSource();
