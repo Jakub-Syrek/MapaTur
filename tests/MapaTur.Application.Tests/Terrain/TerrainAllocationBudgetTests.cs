@@ -75,8 +75,8 @@ public sealed class TerrainAllocationBudgetTests
     {
         // The production shape: 256² z17 tile, 6 m skirt (MapPageViewModel never builds baked tiles without
         // one), neighbour halo from a dict-hit loader (the RAM LRU in production), buffers returned after
-        // "upload" exactly like the renderer does. Budget 5 MB: the warm floor after the skirt-sizing fix is
-        // ~3 MB (index snapshot + the CPU-retained vertex/colour arrays); the pre-fix path measured 12.64 MB.
+        // "upload" exactly like the renderer does. A warm regular tile only needs its CPU positions and
+        // shaded colours (~1.1 MB), plus small scratch. A private index snapshot alone adds 1.58 MB.
         var tiles = new Dictionary<DemTileKey, BakedDemTile>();
         for (int dx = -1; dx <= 1; dx++)
         {
@@ -89,11 +89,13 @@ public sealed class TerrainAllocationBudgetTests
         BakedDemTile centre = tiles[new DemTileKey(Zoom, TileX, TileY)];
         Func<DemTileKey, BakedDemTile?> load = k => tiles.GetValueOrDefault(k);
 
+        IReadOnlyList<TerrainMesh3D>? resident = null;
         void BuildOnce()
         {
             IReadOnlyList<TerrainMesh3D> meshes = BakedTileMeshBuilder.BuildCut(
                 centre, Anchor, new TerrainMeshOptions { VerticalExaggeration = 1.5f },
                 skirtDepthMeters: 6f, neighbourSource: load);
+            resident = meshes;
             foreach (TerrainMesh3D m in meshes)
             {
                 m.ReturnBuffersToPool(); // the renderer's post-upload step — closes the rent/return cycle
@@ -105,9 +107,34 @@ public sealed class TerrainAllocationBudgetTests
 
         long warmFloor = MinAllocOver(5, BuildOnce);
 
-        warmFloor.Should().BeLessThan(5_000_000,
+        GC.KeepAlive(resident);
+        warmFloor.Should().BeLessThan(2_000_000,
             "a warm production build must recycle its big buffers — regressing this re-creates the " +
             "measured ~380 MB/s flight allocation storm");
+    }
+
+    [Fact]
+    public void ReturnBuffersToPool_ShouldDetachAllUploadArraysAndPreserveCpuGeometry()
+    {
+        TerrainMesh3D mesh = BakedTileMeshBuilder.Build(MakeTile(TileX, TileY), Anchor,
+            new TerrainMeshOptions(), skirtDepthMeters: 6f);
+        var positions = mesh.Vertices;
+        var colors = mesh.Colors;
+        var indices = mesh.Indices;
+        long bytes = mesh.EstimatedGpuBytes;
+
+        mesh.ReturnBuffersToPool();
+        mesh.ReturnBuffersToPool();
+
+        mesh.HasUploadBuffers.Should().BeFalse();
+        mesh.Normals.Should().BeEmpty();
+        mesh.BaseColors.Should().BeEmpty();
+        mesh.TexCoords.Should().BeEmpty();
+        mesh.Detail.Should().BeEmpty();
+        mesh.Vertices.Should().BeSameAs(positions);
+        mesh.Colors.Should().BeSameAs(colors);
+        mesh.Indices.Should().BeSameAs(indices);
+        mesh.EstimatedGpuBytes.Should().Be(bytes);
     }
 
     [Fact]

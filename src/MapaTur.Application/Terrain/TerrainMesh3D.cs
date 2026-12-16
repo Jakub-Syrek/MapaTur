@@ -20,29 +20,37 @@ public sealed class TerrainMesh3D
     public Vector3[] Vertices { get; }
 
     /// <summary>Per-vertex unit normals.</summary>
-    public Vector3[] Normals { get; }
+    public Vector3[] Normals { get; private set; }
 
     /// <summary>Per-vertex ARGB colours with per-vertex (Gouraud) Lambert shading baked in. Used by the Skia fallback renderer.</summary>
     public uint[] Colors { get; }
 
     /// <summary>Per-vertex unshaded hypsometric ARGB colours. The GPU renderer combines these with <see cref="Normals"/> to shade per-pixel.</summary>
-    public uint[] BaseColors { get; }
+    public uint[] BaseColors { get; private set; }
 
     /// <summary>Per-vertex texture coordinates (2 floats u,v per vertex). With a 1×1 ortho grid they span the
     /// full raster (0,0)=NW..(1,1)=SE; with a finer grid they are LOCAL to this tile's ortho cell.</summary>
-    public float[] TexCoords { get; }
+    public float[] TexCoords { get; private set; }
 
     /// <summary>Per-vertex mid-frequency detail amplitude (metres RMS) — the sub-cell relief a coarsening
     /// downsample discarded for this vertex's cell. 0 on the finest level (relief is in the geometry) and on the
     /// live path. The GPU uses it to shade a coarse tile as if it still had those bumps (look-only; never geometry).</summary>
-    public float[] Detail { get; }
+    public float[] Detail { get; private set; }
 
     /// <summary>Index (row-major) of the ortho texture cell this mesh tile samples; 0 for a single full-extent ortho.</summary>
     public int OrthoTileIndex { get; }
 
     /// <summary>Triangle index buffer (3 uints per triangle). 32-bit indices so a single mesh can address
     /// more than 65 536 vertices (a full 256² baked tile plus its skirt) without splitting into sub-blocks.</summary>
-    public uint[] Indices { get; }
+    public ReadOnlySpan<uint> IndexSpan => Volatile.Read(ref privateIndices) ?? topology;
+
+    // Legacy callers may edit their own array. Only materialize it on the first mutable access.
+    public uint[] Indices => Volatile.Read(ref privateIndices) ?? LazyInitializer.EnsureInitialized(ref privateIndices, CopyTopology);
+
+    private readonly uint[] topology;
+    private uint[]? privateIndices;
+
+    private uint[] CopyTopology() => (uint[])topology.Clone();
 
     /// <summary>Centre of the source raster's bounding box in world metres (typically Vector3.Zero by construction).</summary>
     public Vector3 Center { get; }
@@ -120,7 +128,7 @@ public sealed class TerrainMesh3D
         TexCoords = texCoords;
         Detail = detail;
         OrthoTileIndex = orthoTileIndex;
-        Indices = indices;
+        topology = indices;
         Center = center;
         HorizontalExtent = horizontalExtent;
         VerticalExaggeration = verticalExaggeration;
@@ -180,6 +188,12 @@ public sealed class TerrainMesh3D
         MeshBufferPool.Shared.Return(BaseColors);
         MeshBufferPool.Shared.Return(TexCoords);
         MeshBufferPool.Shared.Return(Detail);
+
+        // A pool may reject a buffer, or rent it as another mesh's CPU data. Never retain either.
+        Normals = [];
+        BaseColors = [];
+        TexCoords = [];
+        Detail = [];
     }
 
     // Ustawiana raz na wątku GL (jedyny wołający ReturnBuffersToPool) — bez synchronizacji.
@@ -887,10 +901,7 @@ public sealed class TerrainMesh3D
         // is row-major cols×rows, identical indexing to the height raster, so a vertex at absolute cell (c,r)
         // reads detailGrid[r*cols + c].
         float[] detail = MeshBufferPool.Shared.RentSingle(finalCount);
-        // Index capacity includes the skirt's 6 indices per ring segment — an undersized List doubled its
-        // 1.56 MB backing on the last few skirt indices (3.12 MB of garbage per build, measured).
-        var indexList = new List<uint>(((tileCols - 1) * (tileRows - 1) * 6) + (skirtCount * 6));
-        float noDataValue = raster.NoDataValue;
+        bool hasHoles = false;
 
         // UV maps each vertex to [0,1] within its ORTHO CELL (the texture this tile samples). The default
         // full-extent cell spans the whole raster (legacy global mapping); a finer grid gives local UV so
@@ -941,7 +952,9 @@ public sealed class TerrainMesh3D
             {
                 int c = sCols[localCol];
                 double xMeters = -frame.HalfWidthMeters + (frame.CellWidthMeters * c);
-                float z = raster[c, r] * exaggeration;
+                float elevation = raster[c, r];
+                hasHoles |= elevation == raster.NoDataValue;
+                float z = elevation * exaggeration;
 
                 // Edge matching (Krok 4c): morph the outer band toward the coarse base so a detail patch melts
                 // into it over `morphBand` rows instead of stepping — weight 1 at the very edge → 0 one band
@@ -1044,46 +1057,11 @@ public sealed class TerrainMesh3D
             }
         }
 
-        // Two triangles per grid cell (clockwise as seen from +Z), indices local to the tile. A triangle
-        // whose corner sits on a no-data cell is dropped (Krok 4c), leaving a hole so the coarse base shows
-        // through instead of flat geometry spiking over the gap (the yellow "blinds" / flat green rectangle).
-        for (int lr = 0; lr < tileRows - 1; lr++)
-        {
-            for (int lc = 0; lc < tileCols - 1; lc++)
-            {
-                int gcW = sCols[lc];
-                int gcE = sCols[lc + 1];
-                int grN = sRows[lr];
-                int grS = sRows[lr + 1];
-                bool nw = raster[gcW, grN] == noDataValue;
-                bool ne = raster[gcE, grN] == noDataValue;
-                bool sw = raster[gcW, grS] == noDataValue;
-                bool se = raster[gcE, grS] == noDataValue;
-
-                // Weld in-between edge vertices to the coarser neighbour's anchors (ratio > 1) so a different-step
-                // seam meets 1:1 (no T-junction crack). A triangle that collapses after welding is dropped.
-                uint i00 = WeldEdgeVertex(lr, lc, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
-                uint i10 = WeldEdgeVertex(lr, lc + 1, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
-                uint i01 = WeldEdgeVertex(lr + 1, lc, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
-                uint i11 = WeldEdgeVertex(lr + 1, lc + 1, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
-
-                // Triangle 1: NW, NE, SW
-                if (!nw && !ne && !sw && i00 != i10 && i10 != i01 && i00 != i01)
-                {
-                    indexList.Add(i00);
-                    indexList.Add(i10);
-                    indexList.Add(i01);
-                }
-
-                // Triangle 2: NE, SE, SW
-                if (!ne && !se && !sw && i10 != i11 && i11 != i01 && i10 != i01)
-                {
-                    indexList.Add(i10);
-                    indexList.Add(i11);
-                    indexList.Add(i01);
-                }
-            }
-        }
+        var edges = (edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
+        bool regular = !hasHoles && edges == (1, 1, 1, 1);
+        var shape = (tileCols, tileRows, skirtCount);
+        uint[]? indices = regular ? FindTopology(shape) : null;
+        List<int>? ring = null;
 
         // Skirt (Model 1): hang a vertical apron from the tile perimeter so the crack to a different-resolution
         // neighbour is filled with real terrain-coloured geometry, not a see-through gap. Appends a lowered
@@ -1092,7 +1070,7 @@ public sealed class TerrainMesh3D
         if (options.SkirtDepthMeters > 0f)
         {
             float drop = options.SkirtDepthMeters * exaggeration;
-            var ring = new List<int>(2 * (tileCols + tileRows));
+            ring = new List<int>(skirtCount);
             for (int lc = 0; lc < tileCols; lc++) { ring.Add(lc); }                                  // top edge, W→E
             for (int lr = 1; lr < tileRows; lr++) { ring.Add((lr * tileCols) + tileCols - 1); }       // right edge, N→S
             for (int lc = tileCols - 2; lc >= 0; lc--) { ring.Add(((tileRows - 1) * tileCols) + lc); } // bottom edge, E→W
@@ -1117,24 +1095,16 @@ public sealed class TerrainMesh3D
                 texCoords[(dst * 2) + 1] = texCoords[(src * 2) + 1];
                 detail[dst] = detail[src]; // skirts are hidden seams — copy the ring vertex's detail
             }
-
-            for (int j = 0; j < skirtCount; j++)
-            {
-                int jn = (j + 1) % skirtCount;
-                uint topA = (uint)ring[j];
-                uint topB = (uint)ring[jn];
-                uint botA = (uint)(skirtBase + j);
-                uint botB = (uint)(skirtBase + jn);
-                indexList.Add(topA);
-                indexList.Add(topB);
-                indexList.Add(botB);
-                indexList.Add(topA);
-                indexList.Add(botB);
-                indexList.Add(botA);
-            }
         }
 
-        uint[] indices = indexList.ToArray();
+        if (indices is null)
+        {
+            indices = BuildIndices(raster, sCols, sRows, edges, ring);
+            if (regular)
+            {
+                indices = ShareTopology(shape, indices);
+            }
+        }
 
         return new TerrainMesh3D(
             vertices,
@@ -1152,6 +1122,114 @@ public sealed class TerrainMesh3D
             options.AmbientFactor,
             geoTileIndex,
             projectionAnchor);
+    }
+
+    // A regular grid has the same winding and perimeter regardless of elevation or map position.
+    // Weak values keep no geometry alive after eviction. Bound the keys for arbitrary raster cuts.
+    private static readonly Dictionary<(int Cols, int Rows, int Skirt), WeakReference<uint[]>> Topologies = new();
+
+    private static uint[]? FindTopology((int Cols, int Rows, int Skirt) shape)
+    {
+        lock (Topologies)
+        {
+            return Topologies.TryGetValue(shape, out var weak) && weak.TryGetTarget(out var existing)
+                ? existing : null;
+        }
+    }
+
+    private static uint[] ShareTopology((int Cols, int Rows, int Skirt) shape, uint[] indices)
+    {
+        lock (Topologies)
+        {
+            // Other build workers may have published the same grid while this worker filled it.
+            if (Topologies.TryGetValue(shape, out var weak) && weak.TryGetTarget(out var existing))
+            {
+                return existing;
+            }
+
+            if (Topologies.Count >= 512)
+            {
+                Topologies.Remove(Topologies.Keys.First());
+            }
+
+            Topologies[shape] = new WeakReference<uint[]>(indices);
+            return indices;
+        }
+    }
+
+    private static uint[] BuildIndices(DemRaster raster, int[] sCols, int[] sRows,
+        (int North, int South, int West, int East) edges, List<int>? ring)
+    {
+        int tileCols = sCols.Length;
+        int tileRows = sRows.Length;
+        int skirtCount = ring?.Count ?? 0;
+        var (edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast) = edges;
+        var indexList = new List<uint>(((tileCols - 1) * (tileRows - 1) * 6) + (skirtCount * 6));
+        float noDataValue = raster.NoDataValue;
+
+        // Two triangles per grid cell (clockwise as seen from +Z), indices local to the tile. A triangle
+        // whose corner sits on a no-data cell is dropped (Krok 4c), leaving a hole so the coarse base shows
+        // through instead of flat geometry spiking over the gap (the yellow "blinds" / flat green rectangle).
+        for (int lr = 0; lr < tileRows - 1; lr++)
+        {
+            for (int lc = 0; lc < tileCols - 1; lc++)
+            {
+                int gcW = sCols[lc];
+                int gcE = sCols[lc + 1];
+                int grN = sRows[lr];
+                int grS = sRows[lr + 1];
+                bool nw = raster[gcW, grN] == noDataValue;
+                bool ne = raster[gcE, grN] == noDataValue;
+                bool sw = raster[gcW, grS] == noDataValue;
+                bool se = raster[gcE, grS] == noDataValue;
+
+                // Weld in-between edge vertices to the coarser neighbour's anchors (ratio > 1) so a different-step
+                // seam meets 1:1 (no T-junction crack). A triangle that collapses after welding is dropped.
+                uint i00 = WeldEdgeVertex(lr, lc, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
+                uint i10 = WeldEdgeVertex(lr, lc + 1, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
+                uint i01 = WeldEdgeVertex(lr + 1, lc, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
+                uint i11 = WeldEdgeVertex(lr + 1, lc + 1, tileCols, tileRows, edgeRatioNorth, edgeRatioSouth, edgeRatioWest, edgeRatioEast);
+
+                // Triangle 1: NW, NE, SW
+                if (!(nw | ne | sw) && Distinct(i00, i10, i01))
+                {
+                    indexList.Add(i00);
+                    indexList.Add(i10);
+                    indexList.Add(i01);
+                }
+
+                // Triangle 2: NE, SE, SW
+                if (!(ne | se | sw) && Distinct(i10, i11, i01))
+                {
+                    indexList.Add(i10);
+                    indexList.Add(i11);
+                    indexList.Add(i01);
+                }
+            }
+        }
+
+        if (ring is not null)
+        {
+            int skirtBase = tileCols * tileRows;
+            for (int j = 0; j < skirtCount; j++)
+            {
+                int jn = (j + 1) % skirtCount;
+                uint topA = (uint)ring[j];
+                uint topB = (uint)ring[jn];
+                uint botA = (uint)(skirtBase + j);
+                uint botB = (uint)(skirtBase + jn);
+                indexList.Add(topA);
+                indexList.Add(topB);
+                indexList.Add(botB);
+                indexList.Add(topA);
+                indexList.Add(botB);
+                indexList.Add(botA);
+            }
+        }
+
+        return indexList.ToArray();
+
+        static bool Distinct(uint a, uint b, uint c) => a != b && b != c && a != c;
     }
 
     // A window wider than this (per axis) is strided down to ~this many samples instead of scanned exhaustively.

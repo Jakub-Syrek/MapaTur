@@ -12,6 +12,25 @@ namespace MapaTur.Application.Tests.Terrain;
 public sealed class MeshBufferPoolTests
 {
     [Fact]
+    public void Return_ShouldLimitAllNonByteBucketsTogetherAndRecoverSpaceOnRent()
+    {
+        var pool = new MeshBufferPool(maxMeshBytes: 32);
+        var vertices = new Vector3[2];
+        var colors = new uint[2];
+        var detail = new float[2];
+
+        pool.Return(vertices);
+        pool.Return(colors);
+        pool.Return(detail);
+
+        pool.RentSingle(2).Should().NotBeSameAs(detail);
+        pool.RentUInt32(2).Should().BeSameAs(colors);
+        pool.Return(detail);
+        pool.RentSingle(2).Should().BeSameAs(detail);
+        pool.RentVector3(2).Should().BeSameAs(vertices);
+    }
+
+    [Fact]
     public void Rent_AfterReturn_ReusesTheSameArrayOfThatLength()
     {
         var pool = new MeshBufferPool();

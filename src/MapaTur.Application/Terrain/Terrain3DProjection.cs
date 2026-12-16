@@ -141,7 +141,7 @@ public static class Terrain3DProjection
         // The mesh's index buffer is 32-bit (uint). This Skia fallback emits ushort SKVertices indices, which can
         // only address ≤ 65 536 verts — fine here because the live tiles this path renders stay small (≤ 250²).
         // The baked-streaming tiles (which can exceed that) go through the GL renderer, not this CPU fallback.
-        uint[] sourceIndices = mesh.Indices;
+        ReadOnlySpan<uint> sourceIndices = mesh.IndexSpan;
         int triangleCount = sourceIndices.Length / 3;
         scratch.EnsureTriangleCapacity(triangleCount);
         float[] depths = scratch.Depths;

@@ -3,13 +3,9 @@ using System.Numerics;
 namespace MapaTur.Application.Terrain;
 
 /// <summary>
-/// Reuses the large per-tile vertex buffers (positions, normals, colours, UVs) so that streaming detail does NOT
-/// churn the Large Object Heap. Each rebuilt tile allocates ~2.5 MB of arrays; during a flight ~170 tiles rebuild
-/// per reload (the same ground re-meshed under a shifted LOD key), so the heap ballooned to ~15 GB and the GC
-/// stalled ~1.5 s. These arrays are write-once by the build and read ONCE by the renderer's tile upload — nothing
-/// reads them afterwards — so a tile returns its buffers to this pool right after the GL upload, and the next
-/// rebuild rents them back instead of allocating. Buffers are pooled by EXACT length so a rented array's
-/// <c>Length</c> stays the true vertex count. Thread-safe: the build worker rents while the render thread returns.
+/// Reuses exact-length upload attributes and temporary terrain and imagery buffers across builds.
+/// Positions and shaded colours remain owned by resident meshes. Builders and the GL thread share
+/// the pool, with separate byte budgets for typed terrain buffers and imagery.
 /// </summary>
 public sealed class MeshBufferPool
 {
@@ -27,55 +23,49 @@ public sealed class MeshBufferPool
     private readonly Dictionary<int, Stack<byte[]>> u8 = new();
     private readonly object gate = new();
 
-    /// <summary>Rents a <see cref="Vector3"/> array of EXACTLY <paramref name="length"/> (reused or freshly allocated).</summary>
-    public Vector3[] RentVector3(int length)
-    {
-        if (Enabled)
-        {
-            lock (gate)
-            {
-                if (vec3.TryGetValue(length, out Stack<Vector3[]>? s) && s.Count > 0)
-                {
-                    return s.Pop();
-                }
-            }
-        }
+    private readonly long maxMeshBytes;
+    private long pooledMeshBytes;
 
-        return new Vector3[length];
+    // Two batches of upload attributes and height scratch per build worker. Reserve at most
+    // 1/128 of the managed memory budget for idle buffers, including uncommon edge dimensions.
+    public MeshBufferPool()
+        : this(Math.Min(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 128,
+            Math.Max(1, Environment.ProcessorCount - 2) * 2L * ((66556 * 28) + (2 * 260 * 260 * 4))))
+    {
     }
 
-    /// <summary>Rents a <see cref="uint"/> array of EXACTLY <paramref name="length"/>.</summary>
-    public uint[] RentUInt32(int length)
+    public MeshBufferPool(long maxMeshBytes)
     {
-        if (Enabled)
-        {
-            lock (gate)
-            {
-                if (u32.TryGetValue(length, out Stack<uint[]>? s) && s.Count > 0)
-                {
-                    return s.Pop();
-                }
-            }
-        }
-
-        return new uint[length];
+        ArgumentOutOfRangeException.ThrowIfNegative(maxMeshBytes);
+        this.maxMeshBytes = maxMeshBytes;
     }
 
-    /// <summary>Rents a <see cref="float"/> array of EXACTLY <paramref name="length"/>.</summary>
-    public float[] RentSingle(int length)
+    public Vector3[] RentVector3(int length) => RentMesh(vec3, length);
+
+    public uint[] RentUInt32(int length) => RentMesh(u32, length);
+
+    public float[] RentSingle(int length) => RentMesh(f32, length);
+
+    private T[] RentMesh<T>(Dictionary<int, Stack<T[]>> buckets, int length) where T : unmanaged
     {
         if (Enabled)
         {
             lock (gate)
             {
-                if (f32.TryGetValue(length, out Stack<float[]>? s) && s.Count > 0)
+                if (buckets.TryGetValue(length, out var stack) && stack.TryPop(out var taken))
                 {
-                    return s.Pop();
+                    pooledMeshBytes -= (long)length * System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+                    if (stack.Count == 0)
+                    {
+                        buckets.Remove(length);
+                    }
+
+                    return taken;
                 }
             }
         }
 
-        return new float[length];
+        return new T[length];
     }
 
     /// <summary>Rents a <see cref="byte"/> array of EXACTLY <paramref name="length"/>. Used for the huge ortho
@@ -139,44 +129,26 @@ public sealed class MeshBufferPool
     }
 
     /// <summary>Returns a buffer for reuse. Null / empty is ignored. Caller must not touch the array afterwards.</summary>
-    public void Return(Vector3[]? buffer)
+    public void Return(Vector3[]? buffer) => ReturnMesh(vec3, buffer);
+
+    public void Return(uint[]? buffer) => ReturnMesh(u32, buffer);
+
+    public void Return(float[]? buffer) => ReturnMesh(f32, buffer);
+
+    private void ReturnMesh<T>(Dictionary<int, Stack<T[]>> buckets, T[]? buffer) where T : unmanaged
     {
         if (!Enabled || buffer is null || buffer.Length == 0)
         {
             return;
         }
 
+        long bytes = (long)buffer.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
         lock (gate)
         {
-            Push(vec3, buffer.Length, buffer);
-        }
-    }
-
-    /// <summary>Returns a buffer for reuse. See <see cref="Return(Vector3[])"/>.</summary>
-    public void Return(uint[]? buffer)
-    {
-        if (!Enabled || buffer is null || buffer.Length == 0)
-        {
-            return;
-        }
-
-        lock (gate)
-        {
-            Push(u32, buffer.Length, buffer);
-        }
-    }
-
-    /// <summary>Returns a buffer for reuse. See <see cref="Return(Vector3[])"/>.</summary>
-    public void Return(float[]? buffer)
-    {
-        if (!Enabled || buffer is null || buffer.Length == 0)
-        {
-            return;
-        }
-
-        lock (gate)
-        {
-            Push(f32, buffer.Length, buffer);
+            if (bytes <= maxMeshBytes - pooledMeshBytes && Push(buckets, buffer.Length, buffer))
+            {
+                pooledMeshBytes += bytes;
+            }
         }
     }
 

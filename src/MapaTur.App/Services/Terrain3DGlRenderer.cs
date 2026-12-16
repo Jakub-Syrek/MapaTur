@@ -12575,7 +12575,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             colorsRented[(i * 4) + 3] = (byte)((argb >> 24) & 0xFF);
         }
 
-        uint[] indices = tile.Indices;
+        ReadOnlySpan<uint> indices = tile.IndexSpan;
         float[] texCoords = tile.TexCoords;
         // Per-vertex mid-frequency detail amplitude (m RMS): one float at attribute location 4, baked into the
         // VAO so the main terrain draw carries it with no per-tile bind. 0 on the finest/live tiles (no-op shading).
@@ -12661,8 +12661,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         uploadTileDataMs += frameClock.ElapsedMilliseconds - tUp0;
         uploadTileDataCount++;
 
-        // The CPU vertex buffers are now in GPU VBOs and nothing reads them again (this is their only reader),
-        // so return the big arrays to the pool — the next tile rebuild rents them instead of churning the LOH.
+        // Only upload attributes can be recycled. CPU projection and elevation sampling still use geometry.
         tile.ReturnBuffersToPool();
     }
 

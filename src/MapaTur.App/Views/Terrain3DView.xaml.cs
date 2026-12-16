@@ -8086,7 +8086,7 @@ public partial class Terrain3DView : ContentView
             }
 
             Vector3[] verts = tile.Vertices;
-            uint[] indices = tile.Indices;
+            ReadOnlySpan<uint> indices = tile.IndexSpan;
             for (int i = 0; i + 2 < indices.Length; i += 3)
             {
                 Vector3 a = verts[indices[i]];

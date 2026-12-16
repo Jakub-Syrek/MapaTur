@@ -21,6 +21,72 @@ public sealed class TerrainMesh3DTests
     }
 
     [Fact]
+    public void Build_ShouldShareOnlyReadOnlyTopologyAcrossIdenticalGrids()
+    {
+        var first = TerrainMesh3D.Build(BuildFlatRaster(9, 7));
+        var second = TerrainMesh3D.Build(BuildFlatRaster(9, 7, 2222f));
+
+        bool shared = first.IndexSpan.Overlaps(second.IndexSpan);
+        first.Indices[0] = 8;
+
+        shared.Should().BeTrue();
+        first.IndexSpan[0].Should().Be(8);
+        second.IndexSpan[0].Should().Be(0);
+    }
+
+    [Fact]
+    public void Build_ShouldPublishOneSkirtTopologyAcrossConcurrentBuilders()
+    {
+        var raster = BuildFlatRaster(71, 37);
+        var options = new TerrainMeshOptions { SkirtDepthMeters = 6f };
+        var meshes = new TerrainMesh3D[12];
+
+        Parallel.For(0, meshes.Length, i => meshes[i] = TerrainMesh3D.Build(raster, options));
+        var plain = TerrainMesh3D.Build(raster);
+
+        meshes.All(m => m.IndexSpan.Overlaps(meshes[0].IndexSpan)).Should().BeTrue();
+        meshes[0].IndexSpan.Length.Should().Be(plain.IndexSpan.Length + (6 * ((2 * (71 + 37)) - 4)));
+    }
+
+    [Fact]
+    public void Rebuild_ShouldRestoreUploadAttributesAndKeepProjectionAfterPoolReuse()
+    {
+        var raster = BuildFlatRaster(18, 19);
+        var mesh = TerrainMesh3D.Build(raster);
+        var camera = new Camera3D { Distance = 50000f, PitchRadians = MathF.PI / 3 };
+        var projected = Terrain3DProjection.Project(mesh, camera, 800, 600);
+        var expected = mesh.BaseColors.ToArray();
+
+        mesh.ReturnBuffersToPool();
+        TerrainMesh3D.Build(BuildFlatRaster(18, 19, 2300f)).ReturnBuffersToPool();
+        var after = Terrain3DProjection.Project(mesh, camera, 800, 600);
+        var rebuilt = TerrainMesh3D.Build(raster);
+
+        projected.VisibleIndices.Should().NotBeEmpty();
+        after.VisibleIndices.Should().Equal(projected.VisibleIndices);
+        after.ScreenVertices.Should().Equal(projected.ScreenVertices);
+        rebuilt.HasUploadBuffers.Should().BeTrue();
+        rebuilt.BaseColors.Should().Equal(expected);
+        rebuilt.IndexSpan.SequenceEqual(mesh.IndexSpan).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Build_ShouldKeepSameLengthDifferentGridsAndHolesDistinct()
+    {
+        var wide = TerrainMesh3D.Build(BuildFlatRaster(9, 7));
+        var tall = TerrainMesh3D.Build(BuildFlatRaster(7, 9));
+        var raster = BuildFlatRaster(9, 7);
+        raster.Samples[10] = raster.NoDataValue;
+
+        var holed = TerrainMesh3D.Build(raster);
+
+        wide.IndexSpan[2].Should().Be(9);
+        tall.IndexSpan[2].Should().Be(7);
+        holed.IndexSpan.Length.Should().BeLessThan(wide.IndexSpan.Length);
+        holed.IndexSpan.Contains(10u).Should().BeFalse();
+    }
+
+    [Fact]
     public void Build_FromTwoByTwoRaster_ProducesFourVerticesAndTwoTriangles()
     {
         var raster = BuildFlatRaster(2, 2);
