@@ -221,9 +221,20 @@ public sealed class BakedTileStreamingManager
     /// at the SURFACE-OWNING zooms (<c>surfaceOwnershipMinZoom</c> and finer — the 1 m class, not just the
     /// single finest level: with maxZoom 17 the z16 tiles keep owning their pixels wherever z17 is absent).
     /// Input for <see cref="BaseCoverageMaskBuilder"/>: where these rects fully surround the ground, the base
-    /// skin may be discarded — the streamed fine surface owns those pixels.
+    /// skin can be recessed once the corresponding meshes are on the GPU.
     /// </summary>
     public IReadOnlyList<(Vector2 Min, Vector2 Max)> HoleFreeFinestWorldRects()
+        => CollectCoverage(null);
+
+    public BaseCoverageMask? BuildBaseCoverageMask()
+    {
+        var owners = new List<IReadOnlyList<TerrainMesh3D>>();
+        var rects = CollectCoverage(owners);
+        var mask = BaseCoverageMaskBuilder.Build(rects);
+        return mask is null ? null : mask with { Footprints = rects, Owners = owners };
+    }
+
+    private List<(Vector2 Min, Vector2 Max)> CollectCoverage(List<IReadOnlyList<TerrainMesh3D>>? owners)
     {
         var rects = new List<(Vector2 Min, Vector2 Max)>();
         foreach (DemTileKey key in this.residentOrder)
@@ -238,6 +249,7 @@ public sealed class BakedTileStreamingManager
             (double west, double south, double east, double north) = SlippyTileMath.TileBounds(key.X, key.Y, key.Zoom);
             Vector3 sw = LocalTangentProjection.GeoToWorld(new GeoPoint(south, west), 0f, this.projectionAnchor, 1f);
             Vector3 ne = LocalTangentProjection.GeoToWorld(new GeoPoint(north, east), 0f, this.projectionAnchor, 1f);
+            owners?.Add(this.resident[key]);
             rects.Add((
                 new Vector2(MathF.Min(sw.X, ne.X), MathF.Min(sw.Y, ne.Y)),
                 new Vector2(MathF.Max(sw.X, ne.X), MathF.Max(sw.Y, ne.Y))));

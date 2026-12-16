@@ -458,7 +458,7 @@ public partial class Terrain3DView : ContentView
     }
 
     // Surface-ownership mask (BaseCoverageMaskBuilder): where the resident hole-free z16 detail fully covers
-    // the ground, the renderer DISCARDS base-skin fragments — the box-averaged base otherwise sits metres
+    // the ground, the renderer recesses the base mesh — the box-averaged base otherwise sits metres
     // ABOVE the true surface on convex slopes and depth-buries the streamed detail ("lotnisko" burial).
     public static readonly BindableProperty BaseCoverageMaskProperty = BindableProperty.Create(
         nameof(BaseCoverageMask), typeof(MapaTur.Application.Terrain.BaseCoverageMask), typeof(Terrain3DView), null,
@@ -8984,7 +8984,8 @@ public partial class Terrain3DView : ContentView
             glRenderer.SetOrthoCoverageGeoBounds(LodOrthoCoverageBounds, 300f);
             glRenderer.LakeFineBounds = LodDetailBounds; // lakes inside the 1 m detail keep legacy seating
             glRenderer.BakedElevationIndex = BakedElevationIndex; // trail/route/road lines seat on the REAL baked tile, not the static base
-            glRenderer.BaseCoverageMask = BaseCoverageMask; // surface ownership: discard base-skin pixels over resident full z16 detail
+            glRenderer.BaseCoverageMask = BaseCoverageMask; // surface ownership: keep a continuous base under uploaded detail
+            glRenderer.IsOrlaPercDemo = flightActive && flightProgressKeys is null;
             glRenderer.Waterways = Waterways;   // stream/river polylines → shiny water decal in the terrain shader
             glRenderer.Waterfalls = Waterfalls; // waterfall points → bright foam accents on their streams
             glRenderer.ShowCableCar = ShowCableCar; // "🚠 Kolejka" layer toggle

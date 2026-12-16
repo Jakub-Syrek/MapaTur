@@ -4150,10 +4150,9 @@ public sealed partial class MapPageViewModel : ObservableObject
                 TerrainTiles = combined; // OnTilesChanged: DetailStreamingEnabled ⇒ repaint only, no reframe
                 OnPropertyChanged(nameof(TerrainFrame));
 
-                // Surface ownership: refresh the coverage mask the shader uses to discard the base skin over
+                // Surface ownership: refresh the coverage mask used to recess the base skin under
                 // ground whose full 1 m detail is resident (see BaseCoverageMaskBuilder — the "airport" fix).
-                BaseCoverageMask = MapaTur.Application.Terrain.BaseCoverageMaskBuilder.Build(
-                    bakedStreamManager.HoleFreeFinestWorldRects());
+                BaseCoverageMask = bakedStreamManager.BuildBaseCoverageMask();
 
                 if ((update.Loaded > 0 || update.Evicted > 0) && BakedStreamCullOccludedBase)
                 {
@@ -4331,7 +4330,7 @@ public sealed partial class MapPageViewModel : ObservableObject
         return refined;
     }
 
-    // Tags every base tile as the BASE SKIN so the renderer can discard its fragments inside the coverage
+    // Tags every base tile as the BASE SKIN so the renderer can recess its vertices inside the coverage
     // mask (surface ownership: resident hole-free z16 owns its ground — see BaseCoverageMaskBuilder).
     private static IReadOnlyList<TerrainMesh3D> MarkBaseSkin(IReadOnlyList<TerrainMesh3D> tiles)
     {
@@ -4344,7 +4343,7 @@ public sealed partial class MapPageViewModel : ObservableObject
     }
 
     /// <summary>World-space coverage mask of the resident full-detail (hole-free z16) ground — the renderer
-    /// discards BASE-SKIN fragments inside it, so the smooth base can never depth-bury the streamed 1 m
+    /// recesses base vertices inside it, so the smooth base can never depth-bury the streamed 1 m
     /// detail on convex slopes ("lotnisko obok ostrej grani"). Null = no discard.</summary>
     [ObservableProperty]
     private MapaTur.Application.Terrain.BaseCoverageMask? baseCoverageMask;
@@ -4493,7 +4492,7 @@ public sealed partial class MapPageViewModel : ObservableObject
     private static readonly int BakedStreamMaxResidentTiles =
         DeviceInfo.Platform == DevicePlatform.WinUI ? 2400 : 256;
     // Cull base tiles fully hidden behind resident hole-free baked tiles. SUPERSEDED (2026-07-03) by the
-    // per-pixel surface-ownership mask (BaseCoverageMaskBuilder → shader discard of base-skin fragments):
+    // surface-ownership mask (BaseCoverageMaskBuilder → continuous underlay):
     // whole-base-tile culling required FULL coverage of a large adaptive base tile and almost never fired in
     // practice (culled 0–1/340), so the box-averaged base — 0.5–4 m ABOVE the true z16 surface on convex
     // slopes — kept depth-burying the streamed detail ("lotnisko obok ostrej grani"). The machinery stays

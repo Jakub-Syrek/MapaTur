@@ -576,6 +576,47 @@ public sealed class BakedTileStreamingManagerTests
     }
 
     [Fact]
+    public void Base_should_stay_visible_until_detail_is_uploaded()
+    {
+        var mgr = NewManager(AllBaked, maxResidentTiles: 60, maxConcurrentLoads: 8);
+        DriveToConvergence(mgr, CameraAbove(RootTile(), 900f), maxRounds: 200);
+        var mask = mgr.BuildBaseCoverageMask()!;
+
+        var pending = mask.ForUploadedMeshes(_ => false);
+
+        pending.Should().BeNull();
+    }
+
+    [Fact]
+    public void One_pending_tile_should_keep_its_base_without_hiding_ready_detail()
+    {
+        var mgr = NewManager(AllBaked, maxResidentTiles: 60, maxConcurrentLoads: 8);
+        DriveToConvergence(mgr, CameraAbove(RootTile(), 900f), maxRounds: 200);
+        var mask = mgr.BuildBaseCoverageMask()!;
+        var rects = mgr.HoleFreeFinestWorldRects();
+        Vector2 pending = (rects[0].Min + rects[0].Max) / 2;
+        Vector2 ready = (rects[^1].Min + rects[^1].Max) / 2;
+
+        var partial = mask.ForUploadedMeshes(mesh =>
+            pending.X < mesh.WorldMin.X || pending.X > mesh.WorldMax.X ||
+            pending.Y < mesh.WorldMin.Y || pending.Y > mesh.WorldMax.Y);
+
+        (partial!.CoveredAt(pending.X, pending.Y), partial.CoveredAt(ready.X, ready.Y)).Should().Be((false, true));
+    }
+
+    [Fact]
+    public void Fully_uploaded_detail_should_reuse_the_complete_mask()
+    {
+        var mgr = NewManager(AllBaked, maxResidentTiles: 60, maxConcurrentLoads: 8);
+        DriveToConvergence(mgr, CameraAbove(RootTile(), 900f), maxRounds: 200);
+        var mask = mgr.BuildBaseCoverageMask()!;
+
+        var ready = mask.ForUploadedMeshes(_ => true);
+
+        ready.Should().BeSameAs(mask);
+    }
+
+    [Fact]
     public void HoleFreeFinestWorldRects_ReturnsOnlyFinestHoleFreeTiles_AsWorldAabbs()
     {
         // The surface-ownership mask's input: world AABBs of the resident hole-free FINEST tiles only.

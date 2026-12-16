@@ -51,7 +51,24 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         "out vec3 vWorldPos;\n" +
         "out vec3 vStableWorldPos;\n" +
         "out float vDetail;\n" +
-        "void main(){ vColor = aColor; vNormal = aNormal; vTex = aTex; vDetail = aDetail; vec3 worldPos = aPos + uModelOffset; vWorldPos = worldPos; vStableWorldPos = aPos + uStableOffset; gl_Position = uMvp * vec4(worldPos, 1.0); }\n";
+        "uniform sampler2D uBaseCover;\n" +   // surface-ownership mask (unit 8): 255 = full-detail z16 ground
+        "uniform vec2 uBaseCoverMinXY;\n" +   // world-XY of the mask window's min corner
+        "uniform vec2 uBaseCoverSizeXY;\n" +  // world-XY extent of the mask window (metres)
+        "uniform float uBaseCoverOn;\n" +     // 1 = mask valid this frame
+        "uniform float uIsBaseSkin;\n" +      // 1 while drawing a BASE tile (set per mesh in the tile loop)
+        "uniform float uReflectionPass;\n" +
+        "void main(){\n" +
+        "  vColor = aColor; vNormal = aNormal; vTex = aTex; vDetail = aDetail;\n" +
+        "  vec3 worldPos = aPos + uModelOffset; vStableWorldPos = aPos + uStableOffset;\n" +
+        // Keep the coarse mesh continuous at ownership boundaries. Recess only its
+        // covered vertices by one native DEM cell so it cannot bury the fine surface.
+        "  if (uIsBaseSkin > 0.5 && uBaseCoverOn > 0.5 && uReflectionPass < 0.5) {\n" +
+        "    vec2 uv = (vStableWorldPos.xy - uBaseCoverMinXY) / uBaseCoverSizeXY;\n" +
+        "    if (all(greaterThan(uv,vec2(0.0))) && all(lessThan(uv,vec2(1.0))))\n" +
+        "      worldPos.z -= 30.0 * textureLod(uBaseCover, uv, 0.0).r;\n" +
+        "  }\n" +
+        "  vWorldPos = worldPos; gl_Position = uMvp * vec4(worldPos, 1.0);\n" +
+        "}\n";
 
     // Per-pixel Lambert lighting + exponential-fog aerial perspective. shade = ambient + (1-ambient) *
     // max(0, dot(N, L)). When an ortho image is bound (uUseOrtho=1) the surface colour is sampled from it
@@ -220,7 +237,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         "uniform float uSnowBandZ;\n" +
         "uniform float uSnowSlopeCosBare;\n" + // cos(steep angle): at/below this n.z the face is bare rock
         "uniform float uSnowSlopeCosFull;\n" + // cos(gentle angle): at/above this n.z snow fully holds
-        "uniform float uNoonSnowLift;\n" + // extra white-lift for snow at high (noon) sun, 0..~0.30 (NoonLightModel)
+        "uniform vec2 uSnowLight;\n" + // noon lift and direct sunlight gain (NoonLightModel)
                                            // Perennial firn (lodowczyki): world-Z line/band of the ~2000 m REAL altitude gate + strength.
         "uniform float uFirnLineZ;\n" +
         "uniform float uFirnBandZ;\n" +
@@ -262,11 +279,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
                                                    // contours above. uTrailStrength 0 = off.
         "uniform sampler2D uTrailMask;\n" +
         "uniform float uTrailStrength;\n" +
-        "uniform sampler2D uBaseCover;\n" +   // surface-ownership mask (unit 8): 255 = full-detail z16 ground
-        "uniform vec2 uBaseCoverMinXY;\n" +   // world-XY of the mask window's min corner
-        "uniform vec2 uBaseCoverSizeXY;\n" +  // world-XY extent of the mask window (metres)
-        "uniform float uBaseCoverOn;\n" +     // 1 = mask valid this frame
-        "uniform float uIsBaseSkin;\n" +      // 1 while drawing a BASE tile (set per mesh in the tile loop)
         "uniform sampler2D uWaterMask;\n" +   // parallel R8 watercourse distance field (same window as uTrailMask)
         "uniform float uWaterStrength;\n" +   // 0 = no water layer this frame
         "uniform vec2 uTrailMaskMinXY;\n" +   // world-XY of the mask window's min corner (= uv 0,0)
@@ -701,19 +713,6 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // Reflection pre-pass: we're rendering the terrain MIRRORED about the lake plane into the reflection
         // texture. Discard anything below the waterline so only the above-water peaks end up in the reflection.
         "  if (uReflectionPass > 0.5 && vWorldPos.z < uWaterClipZ) { discard; }\n" +
-        // SURFACE OWNERSHIP (2026-07-03): the box-averaged BASE SKIN sits 0.5–4 m ABOVE the true z16 surface
-        // on convex slopes, so — always drawn — it depth-buried the streamed 1 m detail there: whole slopes
-        // rendered as the smooth base dome ("lotnisko obok ostrej grani") while the fine meshes were shaded
-        // for nothing underneath. Where the coverage mask (BaseCoverageMaskBuilder: hole-free resident z16
-        // union, eroded one texel = conservative) marks full-detail ground, base-skin fragments are DISCARDED
-        // per-pixel — ownership independent of base tile sizes and of how the resident set is distributed
-        // (the per-base-tile culling variant almost never triggered: culled 0-1/340). Main pass only: the
-        // water reflection keeps the base (a metres-high skin difference is invisible in a mirrored lake).
-        "  if (uIsBaseSkin > 0.5 && uBaseCoverOn > 0.5 && uReflectionPass < 0.5) {\n" +
-        "    vec2 cuv = (vStableWorldPos.xy - uBaseCoverMinXY) / uBaseCoverSizeXY;\n" +
-        "    if (cuv.x > 0.0 && cuv.x < 1.0 && cuv.y > 0.0 && cuv.y < 1.0\n" +
-        "        && texture(uBaseCover, cuv).r > 0.5) { discard; }\n" +
-        "  }\n" +
         // Lake water (drawn as the polygon fill, uDebugPoly=1): depth-tinted bottom (turquoise rim → navy centre
         // via vColor.r), Fresnel mix with a sky-gradient reflection, gentle ripples + a tight sun glint, and a
         // depth-faded alpha (shallow shore semi-transparent). Flat normal → no patchwork; polygon → no spill.
@@ -1176,9 +1175,9 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // lower albedo (0.96→0.88) + gentler sun boost (1.4→1.15) + smaller noon lift — the ACES roll-off keeps
         // the highlight detail instead of a solid white clip. Still bright, still cool-blue in shadow.
         "    vec3 snowAlbedo = vec3(0.80, 0.82, 0.86);\n" +
-        "    vec3 snowLit = snowAlbedo * ((uSkyAmbient * 0.45) + (uSunColor * sunlit * 1.15));\n" +   // ambient 0.65→0.45: deeper shadow = 3-D relief, not a flat white sheet
+        "    vec3 snowLit = snowAlbedo * ((uSkyAmbient * 0.45) + (uSunColor * sunlit * uSnowLight.y));\n" +
         "    snowLit += snowAlbedo * fireGlow * 0.8;\n" + // snow has its own lighting path — the fire glow must reach it too
-        "    snowLit = mix(snowLit, vec3(0.92), uNoonSnowLift * 0.30);\n" +   // intense midday → pop toward bright (not pure) white
+        "    snowLit = mix(snowLit, vec3(0.92), uSnowLight.x * 0.30);\n" +
         "    lit = mix(lit, min(snowLit, vec3(1.0)), snowMix);\n" +
         "  }\n" +
         "  float dist = length(vWorldPos - uCameraPos);\n" +
@@ -2940,7 +2939,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private int terrainSnowBandZLocation = -1;
     private int terrainSnowSlopeCosBareLocation = -1;
     private int terrainSnowSlopeCosFullLocation = -1;
-    private int terrainNoonSnowLiftLocation = -1;
+    public bool IsOrlaPercDemo { get; set; }
+    private int terrainSnowLightLocation = -1;
 
     // Sky / atmospheric program: drawn as a fullscreen triangle BEFORE the terrain pass, with the
     // depth-write disabled so the depth-tested terrain composes on top. Owns its own program +
@@ -3426,6 +3426,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private const float ShadowStrength = 0.7f;
 
     private readonly Dictionary<TerrainMesh3D, TileBuffers> tileBuffers = new();
+    private readonly HashSet<TerrainMesh3D> retainedBase = new();
     private IReadOnlyList<TerrainMesh3D>? lastTiles;
 
     // ── P0 pooling zasobów GL (2026-08-06) ────────────────────────────────────────────────────────
@@ -3619,11 +3620,13 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
     private bool trailMaskValid;
 
     /// <summary>Surface-ownership mask from the VM (see <see cref="MapaTur.Application.Terrain.BaseCoverageMaskBuilder"/>):
-    /// where it marks resident full-detail z16 ground, BASE-SKIN fragments are discarded so the box-averaged
-    /// base can't depth-bury the streamed detail on convex slopes. Null = no discard. Re-uploaded (R8, unit 8)
+    /// the main pass recesses the continuous base below GPU-ready detail so that the box-averaged
+    /// base can't depth-bury the streamed detail on convex slopes. Null keeps the original surface. Re-uploaded (R8, unit 8)
     /// whenever the reference changes.</summary>
     public MapaTur.Application.Terrain.BaseCoverageMask? BaseCoverageMask { get; set; }
     private MapaTur.Application.Terrain.BaseCoverageMask? uploadedBaseCoverageMask;
+    private MapaTur.Application.Terrain.BaseCoverageMask? drawableBaseCoverageMask;
+    private MapaTur.Application.Terrain.BaseCoverageMask? lastCoverageInput;
     private uint baseCoverTex;
     private float trailMaskMinX, trailMaskMinY, trailMaskSizeX, trailMaskSizeY;
     private IReadOnlyList<Trail>? lastMaskTrails;
@@ -6158,6 +6161,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             debugForceContextLoss = false;
             Log.Information("[GL3D] context lost (program {Program} no longer valid) — rebuilding GPU objects", program);
             tileBuffers.Clear();
+            retainedBase.Clear();
             lastTiles = null;
             ResetDetailSlots(gl, true);
             // P0 pooling: uchwyty jednostek umarły z kontekstem — zapomnij bez DeleteBuffer (Reset, nie Drain).
@@ -6301,7 +6305,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             terrainSnowBandZLocation = -1;
             terrainSnowSlopeCosBareLocation = -1;
             terrainSnowSlopeCosFullLocation = -1;
-            terrainNoonSnowLiftLocation = -1;
+            terrainSnowLightLocation = -1;
             // Sky program + fullscreen triangle VAO belonged to the dead context too.
             skyProgram = 0;
             skyInvViewProjLocation = -1;
@@ -6573,7 +6577,16 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         double dbgDrainStart = dbgTileSwapFrame ? dbgSwapWatch.Elapsed.TotalMilliseconds : 0;
         frameUploads.Reset();
         long meshStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        int previousTileCount = tileBuffers.Count;
         DrainTileUploads(gl);
+        RetireReplacedBase(gl, tiles);
+        // CPU residency leads the GPU upload queue. Resolve ownership once for both
+        // shadow and main passes, including swaps with unchanged buffer counts.
+        if (dbgTileSwapFrame || previousTileCount != tileBuffers.Count || !ReferenceEquals(lastCoverageInput, BaseCoverageMask))
+        {
+            lastCoverageInput = BaseCoverageMask;
+            drawableBaseCoverageMask = BaseCoverageMask?.ForUploadedMeshes(tileBuffers.ContainsKey);
+        }
         frameUploads.Charge(System.Diagnostics.Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds);
         if (dbgTileSwapFrame)
         {
@@ -7155,7 +7168,8 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         // unit-tested NoonLightModel; 0 at low sun so golden-hour snow keeps its warm/cool tint. (float —
         // SnowWhiteLift returns float, so Uniform1 hits the GLSL float uniform, not the int overload.)
         float noonSnowLift = atmosphere is null ? 0f : NoonLightModel.SnowWhiteLift(atmosphere.SunDirection.Z);
-        gl.Uniform1(terrainNoonSnowLiftLocation, noonSnowLift);
+        gl.Uniform2(terrainSnowLightLocation, IsOrlaPercDemo ? 0f : noonSnowLift,
+            NoonLightModel.SnowSunGain(atmosphere?.SunDirection.Z ?? 0f, IsOrlaPercDemo));
 
         // Slope-steepness ("avalanche") map mode: a flag + the band palette (from the unit-tested
         // SlopePalette). The shader recolours each fragment by its slope angle when the flag is on.
@@ -7405,7 +7419,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         }
 
         // Surface-ownership mask: upload on change, bind on unit 8 (0/1 = ortho, 2-4 = CSM, 5 = trail mask,
-        // 6 = water mask, 7 = scene depth). uBaseCoverOn gates the base-skin discard in the shader.
+        // 6 = water mask, 7 = scene depth). uBaseCoverOn gates recession of the base vertices.
         EnsureBaseCoverageTexture(gl);
         if (baseCoverTex != 0 && uploadedBaseCoverageMask is { } bcm)
         {
@@ -7500,6 +7514,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             gl.DrawElements(PrimitiveType.Triangles, (uint)tile.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
         }
         GpuEnd(gl); // Terrain
+        gl.Uniform1(isBaseSkinLocation, 0f);
         gl.Uniform1(useDet25Location, 0); // det25 is per-tile terrain only — don't leak it into lake/forest draws
         if (det05StreamOn)
         {
@@ -8281,17 +8296,17 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         return true;
     }
 
-    // Uploads the surface-ownership mask (R8, NEAREST — the discard wants exact texel edges, not blended
+    // Uploads the surface-ownership mask (R8, NEAREST — surface ownership uses exact texel edges without blended
     // half-values) when the VM hands a new one. Null mask just flips uploadedBaseCoverageMask so the caller
     // sets uBaseCoverOn = 0; the texture object is reused across uploads.
     private void EnsureBaseCoverageTexture(GL gl)
     {
-        if (ReferenceEquals(this.uploadedBaseCoverageMask, BaseCoverageMask))
+        if (ReferenceEquals(this.uploadedBaseCoverageMask, drawableBaseCoverageMask))
         {
             return;
         }
 
-        MapaTur.Application.Terrain.BaseCoverageMask? mask = BaseCoverageMask;
+        MapaTur.Application.Terrain.BaseCoverageMask? mask = drawableBaseCoverageMask;
         if (mask is null)
         {
             this.uploadedBaseCoverageMask = null;
@@ -10348,7 +10363,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
         terrainSnowBandZLocation = g.GetUniformLocation(program, "uSnowBandZ");
         terrainSnowSlopeCosBareLocation = g.GetUniformLocation(program, "uSnowSlopeCosBare");
         terrainSnowSlopeCosFullLocation = g.GetUniformLocation(program, "uSnowSlopeCosFull");
-        terrainNoonSnowLiftLocation = g.GetUniformLocation(program, "uNoonSnowLift");
+        terrainSnowLightLocation = g.GetUniformLocation(program, "uSnowLight");
         shadowMap0Loc = g.GetUniformLocation(program, "uShadowMap0");
         shadowMap1Loc = g.GetUniformLocation(program, "uShadowMap1");
         shadowMap2Loc = g.GetUniformLocation(program, "uShadowMap2");
@@ -12678,6 +12693,7 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             ReleaseTileBuffers(g, b);
         }
         tileBuffers.Clear();
+        retainedBase.Clear();
     }
 
     // P0 pooling: eksmisja kafla NIE kasuje obiektów GL — jednostka wraca do puli i następny kafel tej klasy
@@ -12790,12 +12806,48 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
 
     // Incremental tile residency. The base tiles are REUSED across detail reloads (same TerrainMesh3D refs;
     // only the look-at detail patch is rebuilt — see MapPageViewModel: `new List(lodBaseTiles); AddRange(...)`).
+    // Keep at most one previous underlay while a compatible scene rebuild drains across frames.
+    // A real GL reset clears both collections. A failed transfer must not count as a ready tile.
+    private void RetireReplacedBase(GL g, IReadOnlyList<TerrainMesh3D> tiles)
+    {
+        if (retainedBase.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var tile in tiles)
+        {
+            if (tile.IsBaseSkin && !tileBuffers.ContainsKey(tile))
+            {
+                return;
+            }
+        }
+
+        foreach (var old in retainedBase)
+        {
+            if (tileBuffers.Remove(old, out var buffers))
+            {
+                ReleaseTileBuffers(g, buffers);
+            }
+        }
+
+        retainedBase.Clear();
+    }
+
     // The old guard released + re-uploaded EVERY tile whenever the list reference changed, re-pushing the whole
     // base VBO set on each reload — the visible "detal doładowuje się ~2 s przy ruchu" hitch. Now keep the VBOs
     // for tiles still present (the whole base), release only the gone (previous detail) tiles, upload only new.
     private void SyncTiles(GL g, IReadOnlyList<TerrainMesh3D> tiles)
     {
         var wanted = new HashSet<TerrainMesh3D>(tiles); // TerrainMesh3D is a sealed class → reference identity
+        var nextBase = tiles.FirstOrDefault(t => t.IsBaseSkin);
+        retainedBase.ExceptWith(wanted);
+        if (retainedBase.Count != 0 && (nextBase is null || retainedBase.First().ProjectionAnchor != nextBase.ProjectionAnchor))
+        {
+            retainedBase.Clear();
+        }
+
+        bool captureBase = retainedBase.Count == 0 && nextBase is not null;
 
         if (tileBuffers.Count > 0)
         {
@@ -12804,6 +12856,16 @@ internal sealed unsafe partial class Terrain3DGlRenderer : IDisposable
             {
                 if (!wanted.Contains(existing))
                 {
+                    if (captureBase && existing.IsBaseSkin && existing.ProjectionAnchor == nextBase!.ProjectionAnchor)
+                    {
+                        retainedBase.Add(existing);
+                    }
+
+                    if (retainedBase.Contains(existing))
+                    {
+                        continue;
+                    }
+
                     (gone ??= new List<TerrainMesh3D>()).Add(existing);
                 }
             }

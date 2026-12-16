@@ -16,6 +16,27 @@ public sealed class NoonLightModelTests
 {
     private const float Tolerance = 0.001f;
 
+    [Theory]
+    [InlineData(false, 0.9f)]
+    [InlineData(true, 0.05f)]
+    public void Normal_camera_and_low_sun_should_keep_original_snow_lighting(bool demo, float sunUp)
+    {
+        var gain = NoonLightModel.SnowSunGain(sunUp, demo);
+
+        gain.Should().BeApproximately(1.15f, Tolerance);
+    }
+
+    [Fact]
+    public void Demo_snow_should_leave_headroom_for_sun_facing_slopes()
+    {
+        const float blueAlbedo = 0.86f;
+        const float skyFill = 0.45f;
+
+        float gain = NoonLightModel.SnowSunGain(0.9f, true);
+
+        (blueAlbedo * (skyFill + gain)).Should().BeLessThan(1f);
+    }
+
     [Fact]
     public void NoonFactor_BelowRampStart_IsZero()
     {

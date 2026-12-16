@@ -17,8 +17,37 @@ public sealed record BaseCoverageMask(
     float WorldSizeX,
     float WorldSizeY)
 {
+    internal IReadOnlyList<(Vector2 Min, Vector2 Max)> Footprints { get; init; } = [];
+    internal IReadOnlyList<IReadOnlyList<TerrainMesh3D>> Owners { get; init; } = [];
+
+    // A DEM tile may be cut into several meshes at imagery boundaries. Keep its base
+    // until every piece can draw. Erode the ready union again at newly exposed edges.
+    public BaseCoverageMask? ForUploadedMeshes(Func<TerrainMesh3D, bool> uploaded)
+    {
+        ArgumentNullException.ThrowIfNull(uploaded);
+        List<(Vector2 Min, Vector2 Max)>? ready = null;
+        for (int i = 0; i < Owners.Count; i++)
+        {
+            var pieces = Owners[i];
+            if (pieces.Count != 0 && pieces.All(uploaded))
+            {
+                ready?.Add(Footprints[i]);
+            }
+            else if (ready is null)
+            {
+                ready = new(Owners.Count);
+                for (int j = 0; j < i; j++)
+                {
+                    ready.Add(Footprints[j]);
+                }
+            }
+        }
+
+        return ready is null ? this : BaseCoverageMaskBuilder.Build(ready);
+    }
+
     /// <summary>True when the mask marks the given world point as fully-detailed ground (base may be
-    /// discarded there). Points outside the window are never covered.</summary>
+    /// recessed there). Points outside the window are never covered.</summary>
     public bool CoveredAt(float worldX, float worldY)
     {
         int i = (int)MathF.Floor((worldX - WorldMinX) / WorldSizeX * Width);
@@ -39,12 +68,12 @@ public sealed record BaseCoverageMask(
 /// the smooth base dome ("lotnisko obok ostrej grani") while the z16 meshes underneath were shaded for
 /// nothing. Per-BASE-TILE culling (skip a base tile only when FULLY covered) proved too coarse to ever
 /// trigger in practice; this builder instead produces a small world-space bitmap of the hole-free z16 tiles'
-/// union, ERODED by one texel, and the terrain shader discards base-skin fragments inside it — per-pixel
+/// union, ERODED by one texel, and the terrain shader recesses base vertices inside it. This gives surface
 /// ownership, independent of base tile sizes and of how the resident set is distributed.
 ///
 /// Conservative by construction: permissive rasterisation (texel-centre inside any rect) followed by a
-/// 4-neighbour erosion means a covered texel is surrounded by detail on all sides — a discarded base fragment
-/// can never expose a hole, while interior borders between adjacent tiles stay covered (their neighbours are
+/// full 8-neighbour erosion means each covered texel is surrounded on all sides. This protects concave
+/// corners while interior borders between adjacent tiles stay covered (their neighbours are
 /// filled). Pure CPU, no GL; runs at streaming cadence (a few hundred rects into ≤512² texels).
 /// </summary>
 public static class BaseCoverageMaskBuilder
@@ -61,7 +90,7 @@ public static class BaseCoverageMaskBuilder
     /// <summary>
     /// Builds the coverage mask for the given full-detail tile footprints (world-XY AABBs). Returns null when
     /// there is nothing to cover (no rects, or nothing survives erosion) — the caller then disables the
-    /// shader-side discard entirely.
+    /// base displacement entirely.
     /// </summary>
     /// <param name="fullDetailRects">World-space AABBs of the hole-free finest-zoom resident tiles.</param>
     /// <returns>The mask, or null when no texel is covered.</returns>
@@ -125,9 +154,8 @@ public static class BaseCoverageMaskBuilder
             }
         }
 
-        // 4-neighbour erosion: a texel survives only when it AND all four neighbours are filled — so every
-        // covered texel is strictly interior to the union, and the base is only discarded where the detail
-        // fully surrounds the ground. Window-edge texels never survive (their outside neighbour is empty).
+        // Include diagonals: at a concave corner all four axial neighbours can be
+        // present even though part of this texel extends into a missing tile.
         var eroded = new byte[width * height];
         bool any = false;
         for (int j = 1; j < height - 1; j++)
@@ -135,11 +163,7 @@ public static class BaseCoverageMaskBuilder
             for (int i = 1; i < width - 1; i++)
             {
                 int idx = (j * width) + i;
-                bool covered = filled[idx] != 0
-                    && filled[idx - 1] != 0
-                    && filled[idx + 1] != 0
-                    && filled[idx - width] != 0
-                    && filled[idx + width] != 0;
+                bool covered = FullRow(filled, idx) && FullRow(filled, idx - width) && FullRow(filled, idx + width);
                 if (covered)
                 {
                     eroded[idx] = 255;
@@ -150,4 +174,7 @@ public static class BaseCoverageMaskBuilder
 
         return any ? new BaseCoverageMask(eroded, width, height, minX, minY, sizeX, sizeY) : null;
     }
+
+    private static bool FullRow(byte[] filled, int index)
+        => (filled[index - 1] & filled[index] & filled[index + 1]) != 0;
 }

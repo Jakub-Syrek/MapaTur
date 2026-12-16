@@ -30,6 +30,11 @@ public static class NoonLightModel
     /// <summary>Extra white-lift to add on top of the base snow brightness at this sun elevation.</summary>
     public static float SnowWhiteLift(float sunUp) => NoonFactor(sunUp) * MaxSnowWhiteLift;
 
+    /// <summary>Reserve highlight headroom on sun-facing snow during the F9 daylight sweep.
+    /// Keep the warm low sun and normal navigation unchanged.</summary>
+    public static float SnowSunGain(float sunUp, bool demo)
+        => demo ? 1.15f - (0.50f * SmoothStep(0.10f, 0.65f, sunUp)) : 1.15f;
+
     private static float SmoothStep(float edge0, float edge1, float x)
     {
         float t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);

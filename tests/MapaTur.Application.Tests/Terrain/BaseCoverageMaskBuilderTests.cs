@@ -22,6 +22,16 @@ public sealed class BaseCoverageMaskBuilderTests
         => (new Vector2(minX, minY), new Vector2(maxX, maxY));
 
     [Fact]
+    public void Missing_diagonal_tile_should_leave_base_at_an_off_grid_inner_corner()
+    {
+        var rects = new[] { Rect(0, 0, 770, 370), Rect(0, 370, 370, 770) };
+
+        var mask = BaseCoverageMaskBuilder.Build(rects);
+
+        mask!.CoveredAt(390, 390).Should().BeFalse("no uploaded tile covers the upper-right corner of this texel");
+    }
+
+    [Fact]
     public void EmptyInput_YieldsNoMask()
     {
         BaseCoverageMask? mask = BaseCoverageMaskBuilder.Build(Array.Empty<(Vector2, Vector2)>());
