@@ -73,8 +73,9 @@ internal sealed unsafe partial class Terrain3DGlRenderer
     private static readonly int? Det05SlotOverride =
         int.TryParse(Environment.GetEnvironmentVariable("MAPATUR_DET05_SLOTS"), out int slots) ? slots : null;
 
-    public bool UsePackedBase { get; set; } = OperatingSystem.IsWindows()
-        && Environment.GetEnvironmentVariable("MAPATUR_ORTHO_BASE_BC1") == "1";
+    // The BC1 sidecar base is the desktop default (owner's verdict 2026-12-15): the RGBA base kept eight
+    // 179 MB masters in memory. A region without a complete sidecar set still falls back to its PNG set.
+    public bool UsePackedBase { get; set; } = OperatingSystem.IsWindows();
     public bool PackedBaseFailed { get; set; }
 
     private void ResetDetailSlots(GL g, bool lostContext)

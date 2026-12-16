@@ -2,7 +2,6 @@
 param(
     [ValidateSet('mo','mnich','dolinka','panorama','rysy')]
     [string]$Camera = 'mo',
-    [switch]$PackedBase,
     [switch]$CheckOnly
 )
 $ErrorActionPreference='Stop'
@@ -68,7 +67,6 @@ Write-Output "DELL P2722H $env:MAPATUR_TEST_DISPLAY"
 $env:MAPATUR_REGION_CHOSEN = '1'
 $env:MAPATUR_REGION = $null
 $env:MAPATUR_CAM_PRESET = $Camera
-$env:MAPATUR_ORTHO_BASE_BC1 = if ($PackedBase) { '1' } else { '0' }
 if ($CheckOnly) { return }
 Get-Content 'C:\Repos\MAPATUR-AGENT-COMMS.md' -Tail 1 -Encoding utf8 | Out-Null
 Set-MapaTurSessionState $true "P0 test $Camera on DELL P2722H"

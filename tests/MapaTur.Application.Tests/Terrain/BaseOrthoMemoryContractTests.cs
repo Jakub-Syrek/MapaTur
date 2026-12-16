@@ -50,6 +50,16 @@ public class BaseOrthoMemoryContractTests
     }
 
     [Fact]
+    public void Should_use_the_packed_base_by_default_on_desktop()
+    {
+        string pages = AppSource("Services", "Terrain3DGlRenderer.OrthoPages.cs");
+
+        (pages.Contains("public bool UsePackedBase { get; set; } = OperatingSystem.IsWindows();", StringComparison.Ordinal)
+            && !pages.Contains("MAPATUR_ORTHO_BASE_BC1", StringComparison.Ordinal))
+            .Should().BeTrue();
+    }
+
+    [Fact]
     public void Should_not_read_a_sidecar_once_the_packed_path_is_off()
     {
         string pages = AppSource("Services", "Terrain3DGlRenderer.OrthoPages.cs");
